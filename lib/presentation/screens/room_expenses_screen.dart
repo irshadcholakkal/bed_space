@@ -9,6 +9,7 @@ import '../../../data/models/room_model.dart';
 import '../../../data/models/property_financials.dart';
 import '../../../presentation/blocs/management/management_bloc.dart';
 import '../../../presentation/theme/app_theme.dart';
+import '../widgets/page_status.dart';
 
 class RoomExpensesScreen extends StatefulWidget {
   final RoomModel room;
@@ -333,7 +334,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
               ],
             );
           }
-          return const Center(child: CircularProgressIndicator());
+          return const SkeletonDashboard();
         },
       ),
     );

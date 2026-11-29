@@ -14,8 +14,24 @@ import 'buildings_management_screen.dart';
 import 'rooms_management_screen.dart';
 import 'tenants_management_screen.dart';
 import '../widgets/refresh_workspace.dart';
+import '../widgets/page_status.dart';
 
 enum _RoomFilter { all, available, unavailable, full, noBeds, rooms, subrooms }
+
+/// Orders "Room 2" before "Room 10" by comparing digit runs as numbers.
+@visibleForTesting
+int naturalCompare(String a, String b) {
+  final pattern = RegExp(r'(\d+)|(\D+)');
+  final x = pattern.allMatches(a.toLowerCase()).map((m) => m[0]!).toList();
+  final y = pattern.allMatches(b.toLowerCase()).map((m) => m[0]!).toList();
+  for (var i = 0; i < x.length && i < y.length; i++) {
+    final nx = int.tryParse(x[i]), ny = int.tryParse(y[i]);
+    final order =
+        nx != null && ny != null ? nx.compareTo(ny) : x[i].compareTo(y[i]);
+    if (order != 0) return order;
+  }
+  return x.length.compareTo(y.length);
+}
 
 class RoomsScreen extends StatefulWidget {
   final String? buildingId;
@@ -29,21 +45,57 @@ class RoomsScreen extends StatefulWidget {
 class _RoomsScreenState extends State<RoomsScreen> {
   static const _ink = AppTheme.textColor;
   static const _muted = AppTheme.secondaryTextColor;
-  static const _paper = AppTheme.backgroundColor;
+  static const _line = Color(0xFFEBEBEB);
+  static const _booked = Color(0xFFB7791F);
   final _search = TextEditingController();
   _RoomFilter _filter = _RoomFilter.all;
   final _expandedRooms = <String>{};
 
-  Widget _roomCard(
-      BuildContext context,
-      RoomModel room,
-      ManagementLoaded state,
-      Map<String?, String> buildingNames,
-      List<BedModel> Function(RoomModel) beds,
-      int Function(RoomModel) vacant,
-      {List<RoomModel> children = const []}) {
+  Widget _statusPill(String label, Color color) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+            color: color.withValues(alpha: .1),
+            borderRadius: BorderRadius.circular(999)),
+        child: Text(label,
+            style: TextStyle(
+                color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+      );
+
+  /// Occupied, booked and vacant beds as one segmented bar.
+  Widget _occupancyBar(int occupied, int booked, int total,
+      {bool usable = true}) {
+    Widget part(int count, Color color) => count == 0
+        ? const SizedBox.shrink()
+        : Expanded(flex: count, child: ColoredBox(color: color));
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: SizedBox(
+          height: 6,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            part(occupied, _ink.withValues(alpha: .75)),
+            part(booked, _booked),
+            part(
+                total - occupied - booked,
+                usable
+                    ? AppTheme.secondaryColor.withValues(alpha: .35)
+                    : _line),
+          ])),
+    );
+  }
+
+  Widget _roomCard(BuildContext context, RoomModel room, ManagementLoaded state,
+      List<BedModel> Function(RoomModel) beds, int Function(RoomModel) vacant,
+      {List<RoomModel> children = const [], bool nested = false}) {
     final roomBeds = beds(room);
-    final available = room.isAvailable(state.rooms) ? vacant(room) : 0;
+    final isAvailable = room.isAvailable(state.rooms);
+    final available = isAvailable ? vacant(room) : 0;
+    final occupied =
+        roomBeds.where((bed) => bed.status == BedStatus.occupied).length;
+    final booked = roomBeds
+        .where((bed) =>
+            bed.status != BedStatus.occupied &&
+            state.reservedBedIds.contains(bed.bedId))
+        .length;
     final lower = roomBeds
         .where((bed) =>
             bed.bedType == BedType.lower &&
@@ -52,31 +104,33 @@ class _RoomsScreenState extends State<RoomsScreen> {
             !state.tenants
                 .any((tenant) => tenant.active && tenant.bedId == bed.bedId))
         .length;
-    final status = !room.isAvailable(state.rooms)
-        ? 'Unavailable'
+    final (status, statusColor) = !isAvailable
+        ? ('Unavailable', AppTheme.errorColor)
         : roomBeds.isEmpty
-            ? room.isWholeUnit
-                ? 'No unit'
-                : 'No beds'
+            ? (room.isWholeUnit ? 'No unit' : 'No beds', _muted)
             : available > 0
-                ? 'Available'
-                : roomBeds.any((bed) =>
-                        bed.status == BedStatus.vacant &&
-                        state.reservedBedIds.contains(bed.bedId))
-                    ? 'Reserved'
-                    : 'Full';
-    final color = available > 0 ? AppTheme.secondaryColor : _muted;
+                ? ('Available', AppTheme.secondaryColor)
+                : booked > 0
+                    ? ('Reserved', _booked)
+                    : ('Full', _muted);
     final expanded = _expandedRooms.contains(room.roomId);
+    final facts = [
+      '$occupied occupied',
+      if (booked > 0) '$booked booked',
+      if (available > 0 && !room.isWholeUnit)
+        'Lower $lower · Upper ${available - lower} vacant',
+    ];
     return Padding(
       key: ValueKey('room-card-${room.roomId}'),
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: nested ? 8 : 0),
       child: Material(
-        color: Colors.white,
+        color: nested ? const Color(0xFFFAFAFA) : Colors.white,
         shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: BorderSide(color: Colors.grey.withValues(alpha: .15))),
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: _line)),
         clipBehavior: Clip.antiAlias,
-        child: Column(children: [
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           InkWell(
             onTap: () => showRoomDetailBottomSheet(
                 context,
@@ -86,7 +140,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     vacantUpperBeds:
                         available > lower ? available - lower : 0)),
             child: Padding(
-                padding: const EdgeInsets.all(16),
+                padding: EdgeInsets.fromLTRB(16, nested ? 10 : 14, 4, 14),
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -95,32 +149,23 @@ class _RoomsScreenState extends State<RoomsScreen> {
                             room.isSubroom
                                 ? CupertinoIcons.arrow_turn_down_right
                                 : Icons.meeting_room_outlined,
-                            color: _ink),
+                            size: 20,
+                            color: _muted),
                         const SizedBox(width: 10),
                         Expanded(
                             child: Text(room.displayName(state.rooms),
-                                style: const TextStyle(
-                                    fontSize: 16,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: nested ? 14 : 16,
                                     fontWeight: FontWeight.w600,
                                     color: _ink))),
-                        if (children.isNotEmpty)
-                          IconButton(
-                              tooltip: expanded
-                                  ? 'Collapse subrooms'
-                                  : 'Expand subrooms',
-                              onPressed: () => setState(() {
-                                    if (expanded) {
-                                      _expandedRooms.remove(room.roomId);
-                                    } else {
-                                      _expandedRooms.add(room.roomId!);
-                                    }
-                                  }),
-                              icon: Icon(expanded
-                                  ? Icons.expand_less
-                                  : Icons.expand_more)),
+                        const SizedBox(width: 8),
+                        _statusPill(status, statusColor),
                         PopupMenuButton<String>(
                             tooltip: 'Room options',
-                            icon: const Icon(CupertinoIcons.ellipsis_vertical),
+                            icon: const Icon(CupertinoIcons.ellipsis_vertical,
+                                size: 20),
                             onSelected: (action) {
                               if (action == 'edit') {
                                 showRoomEditSheet(context, room);
@@ -142,49 +187,100 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                       child: Text('Edit room, beds & rent'))
                                 ]),
                       ]),
-                      Text(buildingNames[room.buildingId] ?? 'Unknown building',
-                          style: const TextStyle(color: _muted, fontSize: 12)),
-                      const SizedBox(height: 12),
-                      Wrap(spacing: 16, runSpacing: 8, children: [
-                        Text(status,
-                            style: TextStyle(color: color, fontSize: 12)),
-                        Text(
-                            '$available / ${roomBeds.length} ${room.rentalUnitLabel}s available',
-                            style: TextStyle(color: color, fontSize: 12)),
-                        Text(
-                            '${roomBeds.where((bed) => bed.status == BedStatus.occupied).length} occupied',
-                            style:
-                                const TextStyle(color: _muted, fontSize: 12)),
-                        if (roomBeds.any(
-                            (bed) => state.reservedBedIds.contains(bed.bedId)))
-                          Text(
-                              '${roomBeds.where((bed) => state.reservedBedIds.contains(bed.bedId)).length} booked',
-                              style:
-                                  const TextStyle(color: _muted, fontSize: 12)),
-                        if (available > 0 && !room.isWholeUnit)
-                          Text(
-                              '$lower lower | ${available - lower} upper vacant',
-                              style:
-                                  const TextStyle(color: _muted, fontSize: 12)),
-                        if (children.isNotEmpty)
-                          Text('${children.length} subrooms',
-                              style:
-                                  const TextStyle(color: _muted, fontSize: 12)),
-                      ]),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (roomBeds.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                _occupancyBar(occupied, booked, roomBeds.length,
+                                    usable: isAvailable),
+                              ],
+                              const SizedBox(height: 10),
+                              Text(
+                                  '$available / ${roomBeds.length} ${room.rentalUnitLabel}s available',
+                                  style: TextStyle(
+                                      color: available > 0
+                                          ? AppTheme.secondaryColor
+                                          : _ink,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
+                              const SizedBox(height: 2),
+                              Text(facts.join('  ·  '),
+                                  style: const TextStyle(
+                                      color: _muted, fontSize: 12)),
+                            ]),
+                      ),
                     ])),
           ),
-          if (children.isNotEmpty && expanded)
-            Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
-                child: Column(children: [
-                  const Divider(),
-                  for (final child in children)
-                    _roomCard(
-                        context, child, state, buildingNames, beds, vacant),
-                ])),
+          if (children.isNotEmpty) ...[
+            const Divider(height: 1, color: _line),
+            Tooltip(
+              message: expanded ? 'Collapse subrooms' : 'Expand subrooms',
+              child: TextButton(
+                  style: TextButton.styleFrom(
+                      foregroundColor: _ink,
+                      textStyle:
+                          const TextStyle(decoration: TextDecoration.none),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      alignment: Alignment.centerLeft,
+                      shape: const RoundedRectangleBorder()),
+                  onPressed: () => setState(() {
+                        if (expanded) {
+                          _expandedRooms.remove(room.roomId);
+                        } else {
+                          _expandedRooms.add(room.roomId!);
+                        }
+                      }),
+                  child: Row(children: [
+                    Text(
+                        '${children.length} ${children.length == 1 ? 'subroom' : 'subrooms'}',
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w500)),
+                    const Spacer(),
+                    Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 20),
+                  ])),
+            ),
+            if (expanded)
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                  child: Column(children: [
+                    for (final child in children)
+                      _roomCard(context, child, state, beds, vacant,
+                          nested: true),
+                  ])),
+          ],
         ]),
       ),
     );
+  }
+
+  Widget _summary(int vacantBeds, int occupiedBeds, int bookedBeds) {
+    Widget tile(String value, String label, Color color) => Expanded(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _line)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(value,
+                  style: TextStyle(
+                      color: color, fontSize: 20, fontWeight: FontWeight.w700)),
+              Text(label, style: const TextStyle(color: _muted, fontSize: 12)),
+            ]),
+          ),
+        );
+    return Row(children: [
+      tile('$vacantBeds', 'Vacant beds', AppTheme.secondaryColor),
+      const SizedBox(width: 10),
+      tile('$occupiedBeds', 'Occupied', _ink),
+      const SizedBox(width: 10),
+      tile('$bookedBeds', 'Booked', _booked),
+    ]);
   }
 
   @override
@@ -192,6 +288,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
     _search.dispose();
     super.dispose();
   }
+
+  void _addRoom() => RoomsManagementScreen.showAddRoomDialog(context);
 
   @override
   Widget build(BuildContext context) {
@@ -204,43 +302,64 @@ class _RoomsScreenState extends State<RoomsScreen> {
     return Theme(
         data: AppTheme.theme,
         child: Scaffold(
-            backgroundColor: _paper,
-            appBar: AppBar(title: const Text('Rooms'), actions: [
-              IconButton(
-                  tooltip: 'Available rooms',
-                  onPressed: () => context.push('/rooms/available'),
-                  icon: const Icon(CupertinoIcons.bed_double)),
-              PopupMenuButton<String>(
-                tooltip: 'Add building, room or tenant',
-                icon: const Icon(CupertinoIcons.ellipsis_vertical),
-                onSelected: (action) {
-                  switch (action) {
-                    case 'bookings':
-                      context.push('/bookings');
-                    case 'building':
-                      BuildingsManagementScreen.showAddBuildingDialog(context);
-                    case 'room':
-                      RoomsManagementScreen.showAddRoomDialog(context);
-                    case 'tenant':
-                      TenantsManagementScreen.showAddTenantDialog(context,
-                          preSelectedBuildingId: widget.buildingId);
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'bookings', child: Text('Bed bookings')),
-                  PopupMenuItem(value: 'building', child: Text('Add Building')),
-                  PopupMenuItem(value: 'room', child: Text('Add Rooms')),
-                  PopupMenuItem(value: 'tenant', child: Text('Add Tenant')),
-                ],
-              ),
-            ]),
+            backgroundColor: const Color(0xFFF7F7F7),
+            appBar: AppBar(
+                backgroundColor: const Color(0xFFF7F7F7),
+                title: const Text('Rooms'),
+                actions: [
+                  IconButton(
+                      tooltip: 'Available rooms',
+                      onPressed: () => context.push('/rooms/available'),
+                      icon: const Icon(CupertinoIcons.bed_double)),
+                  PopupMenuButton<String>(
+                    tooltip: 'Add building, room or tenant',
+                    icon: const Icon(CupertinoIcons.ellipsis_vertical),
+                    onSelected: (action) {
+                      switch (action) {
+                        case 'occupancy':
+                          context.push('/rooms/occupancy');
+                        case 'manage':
+                          context.push('/rooms/manage');
+                        case 'bookings':
+                          context.push('/bookings');
+                        case 'building':
+                          BuildingsManagementScreen.showAddBuildingDialog(
+                              context);
+                        case 'room':
+                          _addRoom();
+                        case 'tenant':
+                          TenantsManagementScreen.showAddTenantDialog(context);
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                          value: 'occupancy',
+                          child: Text('Beds & availability')),
+                      PopupMenuItem(
+                          value: 'manage', child: Text('Manage rooms')),
+                      PopupMenuItem(
+                          value: 'bookings', child: Text('Bed bookings')),
+                      PopupMenuDivider(),
+                      PopupMenuItem(
+                          value: 'building', child: Text('Add building')),
+                      PopupMenuItem(value: 'room', child: Text('Add room')),
+                      PopupMenuItem(value: 'tenant', child: Text('Add tenant')),
+                    ],
+                  ),
+                ]),
+            floatingActionButton: FloatingActionButton.extended(
+                onPressed: _addRoom,
+                backgroundColor: AppTheme.primaryColor,
+                foregroundColor: Colors.white,
+                icon: const Icon(CupertinoIcons.add),
+                label: const Text('Add room')),
             body: SafeArea(child: BlocBuilder<ManagementBloc, ManagementState>(
                 builder: (context, state) {
               if (state is! ManagementLoaded) {
-                return const Center(child: CircularProgressIndicator());
+                return const SkeletonList();
               }
               if (state.isLoading && state.rooms.isEmpty) {
-                return const Center(child: CircularProgressIndicator());
+                return const SkeletonList();
               }
               final buildingNames = {
                 for (final building in state.buildings)
@@ -276,25 +395,22 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     _RoomFilter.rooms => !room.isSubroom,
                     _RoomFilter.subrooms => room.isSubroom,
                   };
+              String building(RoomModel room) =>
+                  buildingNames[room.buildingId] ?? 'Unknown building';
               final query = _search.text.trim().toLowerCase();
-              final candidates = state.rooms.where((room) {
-                if (widget.buildingId != null &&
-                    room.buildingId != widget.buildingId) {
-                  return false;
-                }
-                return query.isEmpty ||
-                    '${room.displayName(state.rooms)} ${buildingNames[room.buildingId] ?? ''}'
-                        .toLowerCase()
-                        .contains(query);
-              }).toList()
+              final candidates = state.rooms
+                  .where((room) =>
+                      query.isEmpty ||
+                      '${room.displayName(state.rooms)} ${buildingNames[room.buildingId] ?? ''}'
+                          .toLowerCase()
+                          .contains(query))
+                  .toList()
                 ..sort((a, b) {
-                  final building = (buildingNames[a.buildingId] ?? '')
-                      .compareTo(buildingNames[b.buildingId] ?? '');
-                  return building != 0
-                      ? building
-                      : a
-                          .displayName(state.rooms)
-                          .compareTo(b.displayName(state.rooms));
+                  final order = building(a).compareTo(building(b));
+                  return order != 0
+                      ? order
+                      : naturalCompare(a.displayName(state.rooms),
+                          b.displayName(state.rooms));
                 });
               final filtered =
                   candidates.where((room) => matches(room, _filter)).toList();
@@ -304,6 +420,10 @@ class _RoomsScreenState extends State<RoomsScreen> {
                       !room.isSubroom ||
                       !visibleIds.contains(room.parentRoomId))
                   .toList();
+              final groups = <String, List<RoomModel>>{};
+              for (final room in cards) {
+                groups.putIfAbsent(building(room), () => []).add(room);
+              }
               final labels = <_RoomFilter, String>{
                 _RoomFilter.all: 'All',
                 _RoomFilter.available: 'Available',
@@ -313,198 +433,175 @@ class _RoomsScreenState extends State<RoomsScreen> {
                 _RoomFilter.rooms: 'Rooms',
                 _RoomFilter.subrooms: 'Subrooms'
               };
-              return Center(
-                  child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1200),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
+              final usable =
+                  state.rooms.where((room) => room.isAvailable(state.rooms));
+              final vacantBeds =
+                  usable.fold<int>(0, (sum, room) => sum + vacant(room));
+              final occupiedBeds = state.beds
+                  .where((bed) => bed.status == BedStatus.occupied)
+                  .length;
+              final bookedBeds = state.beds
+                  .where((bed) =>
+                      bed.status != BedStatus.occupied &&
+                      reservedBedIds.contains(bed.bedId))
+                  .length;
+
+              final header = Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _summary(vacantBeds, occupiedBeds, bookedBeds),
+                    const SizedBox(height: 14),
+                    TextField(
+                        controller: _search,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                            isDense: true,
+                            hintText: 'Search room, subroom or building',
+                            prefixIcon:
+                                const Icon(CupertinoIcons.search, size: 20),
+                            suffixIcon: _search.text.isNotEmpty
+                                ? IconButton(
+                                    tooltip: 'Clear search',
+                                    icon: const Icon(CupertinoIcons.xmark,
+                                        size: 18),
+                                    onPressed: () => setState(_search.clear))
+                                : null,
+                            filled: true,
+                            fillColor: Colors.white,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 14),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(color: _line)),
+                            enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(color: _line)))),
+                    const SizedBox(height: 12),
+                    SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(children: [
+                          for (final entry in labels.entries)
                             Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(20, 4, 20, 16),
-                                child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(children: [
-                                        Expanded(
-                                            child: Text(
-                                                widget.buildingId == null
-                                                    ? 'All rooms'
-                                                    : buildingNames[widget
-                                                            .buildingId] ??
-                                                        'Rooms',
-                                                style: const TextStyle(
-                                                    fontWeight: FontWeight.w700,
-                                                    fontSize: 24,
-                                                    color: _ink))),
-                                        IconButton(
-                                            tooltip: 'Beds & availability',
-                                            onPressed: () => context
-                                                .push('/rooms/occupancy'),
-                                            icon: const Icon(
-                                                CupertinoIcons.bed_double)),
-                                        IconButton(
-                                            tooltip: 'Manage rooms',
-                                            onPressed: () =>
-                                                context.push('/rooms/manage'),
-                                            icon: const Icon(
-                                                CupertinoIcons.plus_circle)),
-                                      ]),
-                                      const SizedBox(height: 8),
-                                      const Text(
-                                          'Find a room, check its beds, and open its details.',
-                                          style: TextStyle(
-                                              color: _muted, height: 1.6)),
-                                      const SizedBox(height: 20),
-                                      TextField(
-                                          controller: _search,
-                                          onChanged: (_) => setState(() {}),
-                                          decoration: InputDecoration(
-                                              hintText:
-                                                  'Search room, subroom or building',
-                                              prefixIcon: const Icon(
-                                                  CupertinoIcons.search),
-                                              suffixIcon: _search
-                                                      .text.isNotEmpty
-                                                  ? IconButton(
-                                                      tooltip: 'Clear search',
-                                                      icon: const Icon(
-                                                          CupertinoIcons.xmark),
-                                                      onPressed: () => setState(
-                                                          _search.clear))
-                                                  : null,
-                                              filled: true,
-                                              fillColor: Colors.white,
-                                              border: OutlineInputBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(16),
-                                                  borderSide: BorderSide(
-                                                      color: Colors.grey
-                                                          .withValues(
-                                                              alpha: .2))))),
-                                      const SizedBox(height: 14),
-                                      SingleChildScrollView(
-                                          scrollDirection: Axis.horizontal,
-                                          child: Row(children: [
-                                            for (final entry in labels.entries)
-                                              Padding(
-                                                  padding: const EdgeInsets.only(
-                                                      right: 8),
-                                                  child: ChoiceChip(
-                                                      label: Text(
-                                                          '${entry.value} (${candidates.where((room) => matches(room, entry.key)).length})'),
-                                                      selected:
-                                                          _filter == entry.key,
-                                                      onSelected: (_) => setState(() =>
-                                                          _filter = entry.key),
-                                                      selectedColor:
-                                                          AppTheme.primaryColor,
-                                                      backgroundColor:
-                                                          Colors.white,
-                                                      showCheckmark: false,
-                                                      labelStyle: TextStyle(
-                                                          color:
-                                                              _filter == entry.key
-                                                                  ? Colors.white
-                                                                  : _ink),
-                                                      shape:
-                                                          const StadiumBorder(),
-                                                      side: BorderSide(
-                                                          color: Colors.grey
-                                                              .withValues(alpha: .2)))),
-                                          ])),
-                                      const SizedBox(height: 12),
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ChoiceChip(
+                                    label: Text(
+                                        '${entry.value} (${candidates.where((room) => matches(room, entry.key)).length})'),
+                                    selected: _filter == entry.key,
+                                    onSelected: (_) =>
+                                        setState(() => _filter = entry.key),
+                                    selectedColor: _ink,
+                                    backgroundColor: Colors.white,
+                                    showCheckmark: false,
+                                    visualDensity: VisualDensity.compact,
+                                    labelStyle: TextStyle(
+                                        fontSize: 13,
+                                        color: _filter == entry.key
+                                            ? Colors.white
+                                            : _ink),
+                                    shape: const StadiumBorder(),
+                                    side: const BorderSide(color: _line))),
+                        ])),
+                    const SizedBox(height: 10),
+                    Text('${filtered.length} of ${candidates.length} spaces',
+                        style: const TextStyle(color: _muted, fontSize: 12)),
+                  ]);
+
+              final empty = Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: Column(children: [
+                    const Icon(CupertinoIcons.search, size: 40, color: _muted),
+                    const SizedBox(height: 16),
+                    Text(
+                        state.rooms.isEmpty
+                            ? 'No rooms yet'
+                            : 'No matching rooms',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.w500)),
+                    const SizedBox(height: 8),
+                    Text(
+                        state.rooms.isEmpty
+                            ? 'Add a room to start managing your spaces.'
+                            : 'Try another search or availability filter.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: _muted, height: 1.6)),
+                    TextButton(
+                        onPressed: () {
+                          if (state.rooms.isEmpty) {
+                            _addRoom();
+                          } else {
+                            setState(() {
+                              _search.clear();
+                              _filter = _RoomFilter.all;
+                            });
+                          }
+                        },
+                        child: Text(state.rooms.isEmpty
+                            ? 'Add room'
+                            : 'Reset filters')),
+                  ]));
+
+              return Column(children: [
+                if (state.isLoading)
+                  const LinearProgressIndicator(minHeight: 2),
+                Expanded(
+                    child: RefreshIndicator(
+                        onRefresh: () => refreshWorkspace(context),
+                        child: LayoutBuilder(builder: (context, box) {
+                          final width = box.maxWidth.clamp(0.0, 1200.0) - 32;
+                          final columns =
+                              width >= 1000 ? 3 : (width >= 640 ? 2 : 1);
+                          final cardWidth =
+                              (width - (columns - 1) * 12) / columns;
+                          return ListView(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: EdgeInsets.fromLTRB(
+                                  16 + (box.maxWidth - 32 - width) / 2,
+                                  8,
+                                  16 + (box.maxWidth - 32 - width) / 2,
+                                  96),
+                              children: [
+                                header,
+                                if (filtered.isEmpty) empty,
+                                for (final group in groups.entries) ...[
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.fromLTRB(2, 24, 2, 10),
+                                    child: Row(children: [
+                                      const Icon(CupertinoIcons.building_2_fill,
+                                          size: 16, color: _muted),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                          child: Text(group.key,
+                                              style: const TextStyle(
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: _ink))),
                                       Text(
-                                          '${filtered.length} of ${candidates.length} spaces',
+                                          '${group.value.length} ${group.value.length == 1 ? 'space' : 'spaces'} · ${group.value.fold<int>(0, (sum, room) => sum + (room.isAvailable(state.rooms) ? vacant(room) : 0))} vacant',
                                           style: const TextStyle(
                                               color: _muted, fontSize: 12)),
-                                      if (state.error != null)
-                                        Padding(
-                                            padding:
-                                                const EdgeInsets.only(top: 8),
-                                            child: Text(
-                                                'Could not refresh rooms: ${state.error}',
-                                                style: const TextStyle(
-                                                    color: Colors.red))),
-                                    ])),
-                            if (state.isLoading)
-                              const LinearProgressIndicator(minHeight: 2),
-                            Expanded(
-                                child: RefreshIndicator(
-                                    onRefresh: () => refreshWorkspace(context),
-                                    child: filtered.isEmpty
-                                        ? ListView(
-                                            physics:
-                                                const AlwaysScrollableScrollPhysics(),
-                                            padding: const EdgeInsets.all(32),
-                                            children: [
-                                                const Icon(
-                                                    CupertinoIcons.search,
-                                                    size: 40,
-                                                    color: _muted),
-                                                const SizedBox(height: 16),
-                                                Text(
-                                                    state.rooms.isEmpty
-                                                        ? 'No rooms yet'
-                                                        : 'No matching rooms',
-                                                    textAlign: TextAlign.center,
-                                                    style: const TextStyle(
-                                                        fontSize: 18,
-                                                        fontWeight:
-                                                            FontWeight.w500)),
-                                                const SizedBox(height: 8),
-                                                Text(
-                                                    state.rooms.isEmpty
-                                                        ? 'Add a room to start managing your spaces.'
-                                                        : 'Try another search or availability filter.',
-                                                    textAlign: TextAlign.center,
-                                                    style: const TextStyle(
-                                                        color: _muted,
-                                                        height: 1.6)),
-                                                TextButton(
-                                                    onPressed: () {
-                                                      if (state.rooms.isEmpty) {
-                                                        context.push(
-                                                            '/rooms/manage');
-                                                      } else {
-                                                        setState(() {
-                                                          _search.clear();
-                                                          _filter =
-                                                              _RoomFilter.all;
-                                                        });
-                                                      }
-                                                    },
-                                                    child: Text(
-                                                        state.rooms.isEmpty
-                                                            ? 'Add room'
-                                                            : 'Reset filters')),
-                                              ])
-                                        : ListView.builder(
-                                            physics:
-                                                const AlwaysScrollableScrollPhysics(),
-                                            padding: const EdgeInsets.fromLTRB(
-                                                20, 0, 20, 24),
-                                            itemCount: cards.length,
-                                            itemBuilder: (context, index) {
-                                              final room = cards[index];
-                                              return _roomCard(
-                                                  context,
-                                                  room,
-                                                  state,
-                                                  buildingNames,
-                                                  beds,
-                                                  vacant,
-                                                  children: filtered
-                                                      .where((child) =>
-                                                          room.roomId != null &&
-                                                          child.parentRoomId ==
-                                                              room.roomId &&
-                                                          child.buildingId ==
-                                                              room.buildingId)
-                                                      .toList());
-                                            }))),
-                          ])));
+                                    ]),
+                                  ),
+                                  Wrap(spacing: 12, runSpacing: 12, children: [
+                                    for (final room in group.value)
+                                      SizedBox(
+                                          width: cardWidth,
+                                          child: _roomCard(context, room, state,
+                                              beds, vacant,
+                                              children: filtered
+                                                  .where((child) =>
+                                                      room.roomId != null &&
+                                                      child.parentRoomId ==
+                                                          room.roomId &&
+                                                      child.buildingId ==
+                                                          room.buildingId)
+                                                  .toList())),
+                                  ]),
+                                ],
+                              ]);
+                        }))),
+              ]);
             }))));
   }
 }

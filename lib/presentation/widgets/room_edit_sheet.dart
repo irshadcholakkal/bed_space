@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../data/models/room_model.dart';
 import '../../data/repositories/management_repository.dart';
 import '../blocs/management/management_bloc.dart';
+import 'error_info.dart';
 
 Future<void> showRoomEditSheet(BuildContext context, RoomModel room,
     {VoidCallback? onDelete}) {
@@ -119,8 +120,9 @@ class _RoomEditorState extends State<_RoomEditor> {
     } catch (error) {
       if (mounted) {
         setState(() {
-          _error =
-              error is ArgumentError ? '${error.message}' : error.toString();
+          _error = error is ArgumentError
+              ? '${error.message}'
+              : friendlyMessage(error);
           _saving = false;
         });
       }

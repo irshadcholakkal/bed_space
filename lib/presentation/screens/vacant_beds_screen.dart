@@ -10,6 +10,8 @@ import '../theme/app_theme.dart';
 import '../widgets/booking_dialog.dart';
 import '../widgets/room_sharing_actions.dart';
 import 'tenants_management_screen.dart';
+import '../widgets/page_status.dart';
+import '../widgets/error_info.dart';
 
 class VacantBedsScreen extends StatefulWidget {
   const VacantBedsScreen({super.key});
@@ -40,7 +42,7 @@ class _VacantBedsScreenState extends State<VacantBedsScreen> {
     try {
       await context.read<ManagementRepository>().triggerSync();
     } catch (error) {
-      if (mounted) setState(() => _refreshError = error.toString());
+      if (mounted) setState(() => _refreshError = friendlyMessage(error));
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
@@ -70,7 +72,7 @@ class _VacantBedsScreenState extends State<VacantBedsScreen> {
               builder: (context, state) {
                 if (state is! ManagementLoaded ||
                     (state.isLoading && state.rooms.isEmpty)) {
-                  return const Center(child: CircularProgressIndicator());
+                  return const SkeletonList();
                 }
                 final buildings = {
                   for (final building in state.buildings)
@@ -248,8 +250,7 @@ class _VacantBedsScreenState extends State<VacantBedsScreen> {
                                       Padding(
                                           padding:
                                               const EdgeInsets.only(bottom: 12),
-                                          child: Text(
-                                              'Could not refresh availability. $error',
+                                          child: Text(error,
                                               style: const TextStyle(
                                                   color: AppTheme.errorColor))),
                                     if (state.isLoading || _refreshing)

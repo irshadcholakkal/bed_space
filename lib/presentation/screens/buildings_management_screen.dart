@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../blocs/management/management_bloc.dart';
 import '../../data/models/building_model.dart';
 import '../theme/app_theme.dart';
+import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
 
 class BuildingsManagementScreen extends StatelessWidget {
@@ -40,43 +41,14 @@ class BuildingsManagementScreen extends StatelessWidget {
         builder: (context, state) {
           if (state is ManagementLoaded) {
             if (state.isLoading && state.buildings.isEmpty) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppTheme.primaryColor),
-              );
+              return const SkeletonList(header: false);
             }
 
             if (state.error != null && state.buildings.isEmpty) {
-              return Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      CupertinoIcons.exclamationmark_circle,
-                      size: 64,
-                      color: AppTheme.errorColor,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Error: ${state.error}',
-                      style: const TextStyle(color: AppTheme.textColor),
-                    ),
-                    const SizedBox(height: 16),
-                    ElevatedButton(
-                      onPressed: () {
-                        context.read<ManagementBloc>().add(
-                              const LoadBuildings(),
-                            );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primaryColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
-                        ),
-                      ),
-                      child: const Text('Retry'),
-                    ),
-                  ],
-                ),
+              return PageError(
+                error: state.error,
+                onRetry: () =>
+                    context.read<ManagementBloc>().add(const LoadBuildings()),
               );
             }
 

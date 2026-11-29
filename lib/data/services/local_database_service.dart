@@ -41,7 +41,7 @@ class LocalDatabaseService {
     final path = kIsWeb ? name : join(await getDatabasesPath(), name);
     return await openDatabase(
       path,
-      version: 12,
+      version: 13,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -49,6 +49,10 @@ class LocalDatabaseService {
 
   /// Changes Sheets kept rejecting, set aside so later changes can sync.
   /// The payload is kept so the change can be inspected or retried.
+  /// Small key/value facts about syncing, e.g. when Sheets was last downloaded.
+  static Future<void> _createSyncMeta(DatabaseExecutor db) => db.execute(
+      'CREATE TABLE IF NOT EXISTS sync_meta(key TEXT PRIMARY KEY, value TEXT)');
+
   static Future<void> _createFailedMutations(DatabaseExecutor db) =>
       db.execute('''
         CREATE TABLE IF NOT EXISTS failed_mutations(
@@ -64,6 +68,7 @@ class LocalDatabaseService {
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion >= 2 && oldVersion < 12) await _createFailedMutations(db);
+    if (oldVersion >= 2 && oldVersion < 13) await _createSyncMeta(db);
     if (oldVersion >= 2 && oldVersion < 11) {
       await db.execute(
           "ALTER TABLE rooms ADD COLUMN room_type TEXT NOT NULL DEFAULT 'bedspace'");
@@ -217,6 +222,7 @@ class LocalDatabaseService {
       )
     ''');
     await _createFailedMutations(db);
+    await _createSyncMeta(db);
 
     await db.execute('''
       CREATE TABLE expenses(
@@ -232,38 +238,11 @@ class LocalDatabaseService {
   }
 
   // --- Buildings ---
-  Future<void> saveBuildings(List<BuildingModel> buildings) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('buildings');
-      for (var building in buildings) {
-        await txn.insert(
-          'buildings',
-          building.toJson(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-    });
-  }
 
   Future<List<BuildingModel>> getBuildings() async {
     final db = await database;
     final List<Map<String, dynamic>> maps = await db.query('buildings');
     return List.generate(maps.length, (i) => BuildingModel.fromJson(maps[i]));
-  }
-
-  Future<void> upsertBuilding(BuildingModel building) async {
-    final db = await database;
-    await db.insert(
-      'buildings',
-      building.toJson(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<void> deleteBuildingLocal(String id) async {
-    final db = await database;
-    await db.delete('buildings', where: 'building_id = ?', whereArgs: [id]);
   }
 
   // --- Rooms ---
@@ -281,20 +260,6 @@ class LocalDatabaseService {
     });
   }
 
-  Future<void> upsertRoom(RoomModel room) async {
-    final db = await database;
-    await db.insert(
-      'rooms',
-      room.toJson(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<void> deleteRoomLocal(String id) async {
-    final db = await database;
-    await db.delete('rooms', where: 'room_id = ?', whereArgs: [id]);
-  }
-
   Future<List<RoomModel>> getRooms() async {
     final db = await database;
     final List<Map<String, dynamic>> maps = await db.query('rooms');
@@ -302,33 +267,6 @@ class LocalDatabaseService {
   }
 
   // --- Tenants ---
-  Future<void> saveTenants(List<TenantModel> tenants) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('tenants');
-      for (var tenant in tenants) {
-        await txn.insert(
-          'tenants',
-          tenant.toJson(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-    });
-  }
-
-  Future<void> upsertTenant(TenantModel tenant) async {
-    final db = await database;
-    await db.insert(
-      'tenants',
-      tenant.toJson(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<void> deleteTenantLocal(String id) async {
-    final db = await database;
-    await db.delete('tenants', where: 'tenant_id = ?', whereArgs: [id]);
-  }
 
   Future<List<TenantModel>> getTenants() async {
     final db = await database;
@@ -337,33 +275,6 @@ class LocalDatabaseService {
   }
 
   // --- Payments ---
-  Future<void> savePayments(List<PaymentModel> payments) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('payments');
-      for (var payment in payments) {
-        await txn.insert(
-          'payments',
-          payment.toJson(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-    });
-  }
-
-  Future<void> upsertPayment(PaymentModel payment) async {
-    final db = await database;
-    await db.insert(
-      'payments',
-      payment.toJson(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<void> deletePaymentLocal(String id) async {
-    final db = await database;
-    await db.delete('payments', where: 'payment_id = ?', whereArgs: [id]);
-  }
 
   Future<List<PaymentModel>> getPayments() async {
     final db = await database;
@@ -401,44 +312,12 @@ class LocalDatabaseService {
     return List.generate(maps.length, (i) => BedModel.fromJson(maps[i]));
   }
 
-  Future<void> deleteBedLocal(String id) async {
-    final db = await database;
-    await db.delete('beds', where: 'bed_id = ?', whereArgs: [id]);
-  }
-
   // --- Expenses ---
-  Future<void> saveExpenses(List<ExpenseModel> expenses) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('expenses');
-      for (var expense in expenses) {
-        await txn.insert(
-          'expenses',
-          expense.toJson(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-    });
-  }
 
   Future<List<ExpenseModel>> getExpenses() async {
     final db = await database;
     final List<Map<String, dynamic>> maps = await db.query('expenses');
     return List.generate(maps.length, (i) => ExpenseModel.fromJson(maps[i]));
-  }
-
-  Future<void> upsertExpense(ExpenseModel expense) async {
-    final db = await database;
-    await db.insert(
-      'expenses',
-      expense.toJson(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<void> deleteExpenseLocal(String id) async {
-    final db = await database;
-    await db.delete('expenses', where: 'id = ?', whereArgs: [id]);
   }
 
   int revision = 0;
@@ -772,6 +651,21 @@ class LocalDatabaseService {
     });
   }
 
+  bool? _downloaded;
+
+  /// Whether this device has saved a full copy of the workspace from Sheets.
+  Future<bool> hasDownloadedWorkspace() async =>
+      _downloaded ??= (await lastDownloadAt()) != null;
+
+  /// When the workspace was last downloaded from Sheets onto this device.
+  Future<DateTime?> lastDownloadAt() async {
+    final rows = await (await database).query('sync_meta',
+        where: 'key = ?', whereArgs: ['last_download_at'], limit: 1);
+    return rows.isEmpty
+        ? null
+        : DateTime.tryParse(rows.first['value'] as String? ?? '');
+  }
+
   /// Reject a stale remote snapshot when local writes intervened.
   Future<bool> saveSnapshot(List<dynamic> results,
       {required int expectedRevision}) async {
@@ -806,6 +700,14 @@ class LocalDatabaseService {
           await _saveBedStatus(txn, bed.bedId!, BedStatus.occupied);
         }
       }
+      await txn.insert(
+          'sync_meta',
+          {
+            'key': 'last_download_at',
+            'value': DateTime.now().toIso8601String()
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      _downloaded = true;
       return true;
     });
   }
@@ -865,20 +767,5 @@ class LocalDatabaseService {
   Future<List<Map<String, dynamic>>> getFailedMutations() async {
     final db = await database;
     return db.query('failed_mutations', orderBy: 'failed_at ASC');
-  }
-
-  Future<void> clearAll() async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('buildings');
-      await txn.delete('rooms');
-      await txn.delete('tenants');
-      await txn.delete('payments');
-      await txn.delete('beds');
-      await txn.delete('expenses');
-      await txn.delete('bookings');
-      await txn.delete('mutation_queue');
-      await txn.delete('failed_mutations');
-    });
   }
 }

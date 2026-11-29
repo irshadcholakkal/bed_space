@@ -5,11 +5,17 @@ import '../../data/services/subscription_service.dart';
 import '../../data/services/saas_service.dart';
 import 'billing_screen.dart';
 import '../widgets/membership_banner.dart';
+import '../widgets/page_status.dart';
 
 class SubscriptionGate extends StatefulWidget {
   final Widget child;
   final Future<AccountAccess> Function()? loadAccess;
-  const SubscriptionGate({super.key, required this.child, this.loadAccess});
+
+  /// Last confirmed membership saved on this device; defaults to
+  /// [SubscriptionService.cachedAccess] when [loadAccess] is not overridden.
+  final Future<AccountAccess?> Function()? loadCachedAccess;
+  const SubscriptionGate(
+      {super.key, required this.child, this.loadAccess, this.loadCachedAccess});
   @override
   State<SubscriptionGate> createState() => _SubscriptionGateState();
 }
@@ -28,8 +34,28 @@ class _SubscriptionGateState extends State<SubscriptionGate>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _refresh();
+    _openFromCache().whenComplete(_refresh);
   }
+
+  /// Offline first: open with the last confirmed membership, if still valid,
+  /// instead of making every launch wait for the server.
+  Future<void> _openFromCache() async {
+    final load = widget.loadCachedAccess ??
+        (widget.loadAccess == null ? SubscriptionService.cachedAccess : null);
+    if (load == null) return;
+    final cached = await load().catchError((Object _) => null);
+    if (!mounted || cached == null || _access != null) return;
+    setState(() {
+      _access = cached;
+      _loading = false;
+    });
+  }
+
+  /// A saved membership that still grants access keeps the workspace open
+  /// when the server simply cannot be reached.
+  bool get _canKeepOpen =>
+      _access?.allowed == true &&
+      _access!.accessUntil.isAfter(DateTime.now().toUtc());
 
   @override
   void dispose() {
@@ -82,6 +108,15 @@ class _SubscriptionGateState extends State<SubscriptionGate>
       });
       if (!access.allowed) _closeWorkspaceRoutes();
     } catch (error) {
+      final failure = MembershipCheckFailure.fromError(error);
+      if (mounted &&
+          _canKeepOpen &&
+          failure == MembershipCheckFailure.connection) {
+        // Offline or slow: stay open on the saved membership and retry later.
+        _timer?.cancel();
+        _timer = Timer(const Duration(minutes: 1), _refresh);
+        return;
+      }
       if (mounted) {
         setState(() {
           _failed = true;
@@ -110,25 +145,18 @@ class _SubscriptionGateState extends State<SubscriptionGate>
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const SkeletonPage();
     }
     if (_failed) {
       return Scaffold(
-          body: Center(
-              child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(_failure.message, textAlign: TextAlign.center),
-                    const SizedBox(height: 8),
-                    Text('Reference: ${_failure.reference}',
-                        style: Theme.of(context).textTheme.bodySmall),
-                    const SizedBox(height: 16),
-                    FilledButton(
-                        onPressed: _refresh, child: const Text('Try again')),
-                    TextButton(
-                        onPressed: () => SaasService.client.auth.signOut(),
-                        child: const Text('Sign out')),
-                  ]))));
+          body: PageError(
+              title: 'Could not check your membership',
+              error: _failure.message,
+              reference: _failure.reference,
+              onRetry: _refresh,
+              secondaryAction: TextButton(
+                  onPressed: () => SaasService.client.auth.signOut(),
+                  child: const Text('Sign out'))));
     }
     if (_access?.allowed != true) {
       return BillingScreen(access: _access, onRefresh: _refresh);

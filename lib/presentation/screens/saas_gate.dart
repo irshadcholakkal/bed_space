@@ -16,6 +16,7 @@ import 'landing_screen.dart';
 import 'saas_auth_screen.dart';
 import 'subscription_gate.dart';
 import 'billing_admin_screen.dart';
+import '../widgets/page_status.dart';
 
 /// Supabase identity gates the Google-connected workspace, including named routes.
 class SaasGate extends StatefulWidget {
@@ -31,6 +32,15 @@ class _SaasGateState extends State<SaasGate> {
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
   bool _offline = false;
   int _authRevision = 0;
+  AuthBloc? _auth;
+
+  /// Coming back online only rebuilds the app if the workspace could not be
+  /// opened while offline; otherwise the repository just syncs in place.
+  bool get _workspaceFailedToOpen {
+    final state = _auth?.state;
+    return state == null || state is AuthError || state is AuthUnauthenticated;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -44,7 +54,7 @@ class _SaasGateState extends State<SaasGate> {
       if (!mounted) return;
       final offline = connections.every((c) => c == ConnectivityResult.none);
       setState(() {
-        if (_offline && !offline) _authRevision++;
+        if (_offline && !offline && _workspaceFailedToOpen) _authRevision++;
         _offline = offline;
       });
     });
@@ -110,7 +120,7 @@ class _SaasGateState extends State<SaasGate> {
                 key: ValueKey('${SaasService.userId}:$_authRevision'),
                 providers: [
                   BlocProvider(
-                      create: (_) => AuthBloc(
+                      create: (_) => _auth = AuthBloc(
                           authService: GoogleAuthService(),
                           sheetRepository: SheetRepository())
                         ..add(const AuthCheckRequested())),
@@ -172,12 +182,15 @@ class _WorkspaceScopeState extends State<WorkspaceScope> {
       future: _ready,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return const Scaffold(
-              body: Center(
-                  child: Text('Could not open workspace. Please reload.')));
+          return Scaffold(
+              body: PageError(
+                  title: 'Could not open this workspace',
+                  error: snapshot.error,
+                  onRetry: () => setState(() => _ready =
+                      LocalDatabaseService.selectWorkspace(widget.sheetId))));
         }
         return snapshot.connectionState == ConnectionState.done
             ? widget.child
-            : const Center(child: CircularProgressIndicator());
+            : const SkeletonPage();
       });
 }

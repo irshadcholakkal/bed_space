@@ -9,6 +9,7 @@ import '../../data/models/bed_model.dart'; // Added
 import '../../data/models/room_model.dart';
 import 'tenants_management_screen.dart';
 import '../widgets/refresh_workspace.dart';
+import '../widgets/page_status.dart';
 
 /// Reuse the occupancy sheet from room cards throughout the app.
 void showRoomDetailBottomSheet(BuildContext context, RoomWithStats room) =>
@@ -135,46 +136,17 @@ class _RoomOccupancyScreenState extends State<RoomOccupancyScreen> {
                     .toList();
 
                 if (state is RoomLoading && buildings.isEmpty) {
-                  return const Center(
-                    child: CircularProgressIndicator(
-                      color: AppTheme.primaryColor,
-                    ),
-                  );
+                  return const SkeletonList();
                 }
 
                 if (state is RoomError && buildings.isEmpty) {
-                  return Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(
-                          CupertinoIcons.exclamationmark_circle,
-                          size: 64,
-                          color: AppTheme.errorColor,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Error: ${state.message}',
-                          style: const TextStyle(color: AppTheme.textColor),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 16),
-                        ElevatedButton(
-                          onPressed: () {
-                            context.read<RoomBloc>().add(
-                                  const RoomLoadRequested(),
-                                );
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primaryColor,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(25),
-                            ),
-                          ),
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
+                  return PageError(
+                    error: state.message,
+                    onRetry: () {
+                      context.read<RoomBloc>().add(
+                            const RoomLoadRequested(),
+                          );
+                    },
                   );
                 }
 
@@ -520,15 +492,6 @@ extension on RoomOccupancyScreen {
                           color: AppTheme.textColor,
                         ),
                       )),
-                      if (isLoading)
-                        const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: AppTheme.primaryColor,
-                          ),
-                        ),
                     ],
                   ),
                   const SizedBox(height: 24),
@@ -671,14 +634,14 @@ extension on RoomOccupancyScreen {
                           )),
                     )
                   else
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(vertical: 24),
-                        child: CircularProgressIndicator(
-                          color: AppTheme.primaryColor,
-                        ),
-                      ),
-                    ),
+                    Shimmer(
+                        child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Wrap(spacing: 12, runSpacing: 12, children: [
+                        for (var i = 0; i < 6; i++)
+                          const SkeletonBox(width: 72, height: 72, radius: 12),
+                      ]),
+                    )),
                   const SizedBox(height: 16),
                   ElevatedButton(
                     onPressed: () => Navigator.pop(context),

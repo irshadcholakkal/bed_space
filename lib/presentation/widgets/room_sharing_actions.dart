@@ -10,6 +10,7 @@ import '../../data/repositories/sheet_repository.dart';
 import '../../data/services/google_drive_service.dart';
 import '../../data/services/status_message_service.dart';
 import '../blocs/management/management_bloc.dart';
+import 'error_info.dart';
 
 Future<void> openRoomShare(BuildContext context, RoomModel room) async {
   final state = context.read<ManagementBloc>().state;
@@ -210,7 +211,7 @@ class _RoomMediaShareDialogState extends State<_RoomMediaShareDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = error.toString();
+          _error = friendlyMessage(error);
         });
       }
     } finally {

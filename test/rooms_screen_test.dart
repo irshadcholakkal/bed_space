@@ -43,6 +43,11 @@ class _Bloc extends ManagementBloc {
 }
 
 void main() {
+  test('rooms sort by number, not character by character', () {
+    final names = ['Room 10', 'Room 2', 'room 1', 'Room 2B', 'Studio'];
+    names.sort(naturalCompare);
+    expect(names, ['room 1', 'Room 2', 'Room 2B', 'Room 10', 'Studio']);
+  });
   testWidgets('parent expands subrooms; tap opens sheet; menu opens details',
       (tester) async {
     tester.view.physicalSize = const Size(400, 900);
@@ -67,6 +72,11 @@ void main() {
     ], child: MaterialApp.router(routerConfig: router)));
     await tester.pumpAndSettle();
     expect(find.text('Room 101 / Subroom A'), findsNothing);
+    expect(find.text('1 subroom'), findsOneWidget);
+    expect(find.text('Palm Residence'), findsOneWidget);
+    expect(find.text('Marina House'), findsOneWidget);
+    expect(
+        find.widgetWithText(FloatingActionButton, 'Add room'), findsOneWidget);
     await tester.tap(find.byTooltip('Expand subrooms'));
     await tester.pumpAndSettle();
     expect(find.text('Room 101 / Subroom A'), findsOneWidget);
@@ -122,10 +132,11 @@ void main() {
       expect(find.text('0 / 0 beds available'), findsOneWidget);
       await tester.tap(find.byTooltip('Add building, room or tenant'));
       await tester.pumpAndSettle();
-      expect(find.text('Add Building'), findsOneWidget);
-      expect(find.text('Add Rooms'), findsOneWidget);
-      expect(find.text('Add Tenant'), findsOneWidget);
-      await tester.tap(find.text('Add Building'));
+      expect(find.text('Add building'), findsOneWidget);
+      expect(find.widgetWithText(PopupMenuItem<String>, 'Add room'),
+          findsOneWidget);
+      expect(find.text('Add tenant'), findsOneWidget);
+      await tester.tap(find.text('Add building'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(TextField, 'Building Name'), findsOneWidget);
       expect(tester.takeException(), isNull);

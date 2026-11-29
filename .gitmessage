@@ -1,0 +1,10 @@
+
+# <What this commit does, in the imperative, ≤ 60 chars>
+#   e.g. "Fix sync queue stalling on a rejected change"
+#   not  "fix", "latest", "issue", "noti"
+#
+# <Blank line, then why: the problem, and anything a reviewer or
+#  your future self should know (deploy steps, migrations, risks).>
+#
+# One change per commit where you can: it keeps `git log`, `git blame`
+# and reverting useful. Lines starting with # are ignored.

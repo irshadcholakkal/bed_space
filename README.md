@@ -185,11 +185,17 @@ link in column K (`parent_room_id`) of the Rooms tab.
 
 ## Limitations
 
-- **No Multi-Device Sync**: Sheet ID is stored locally per device
-- **No Backend Validation**: All validation is client-side
-- **No Conflict Resolution**: No handling for concurrent edits
-- **No Offline Support**: Requires internet connection for all operations
-- **Reinstall Warning**: App reinstall may create a new sheet
+- **Last write wins**: Two people editing the same record at once are not
+  merged; the later change to that row is kept. New rows are appended, so
+  simultaneous additions do not overwrite each other.
+- **Offline changes wait for a connection**: Edits are saved locally and
+  queued. A change Google Sheets keeps rejecting is set aside after 5 attempts
+  (in the device's `failed_mutations` table) so later changes still sync;
+  the app does not show these yet.
+- **Legacy mode (no Supabase configured)**: The spreadsheet is remembered per
+  device only, so a reinstall or another device may create a new sheet, and
+  validation is client-side only. With Supabase, the spreadsheet is linked to
+  the account and every device opens the same one.
 
 ## Development Notes
 

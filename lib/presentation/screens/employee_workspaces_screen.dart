@@ -10,6 +10,7 @@ import '../../data/services/employee_offline_store.dart';
 import '../../data/services/offline_status.dart';
 import '../../data/services/saas_service.dart';
 import '../routing/app_routes.dart';
+import '../widgets/page_status.dart';
 
 class EmployeeWorkspacesScreen extends StatefulWidget {
   const EmployeeWorkspacesScreen({super.key});
@@ -112,10 +113,14 @@ class _EmployeeWorkspacesScreenState extends State<EmployeeWorkspacesScreen> {
           future: _workspaces,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(child: CircularProgressIndicator());
+              return const SkeletonList(header: false, items: 3);
             }
             final workspaces =
                 EmployeeService.rows(snapshot.data ?? {}, 'workspaces');
+            if (snapshot.hasError && workspaces.isEmpty) {
+              return PageError(
+                  error: _errorText(snapshot.error), onRetry: _refresh);
+            }
             return RefreshIndicator(
               onRefresh: _refresh,
               child: ListView(

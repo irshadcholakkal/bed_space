@@ -22,7 +22,6 @@ class FinancialBloc extends Bloc<FinancialEvent, FinancialState> {
       : _repository = repository,
         super(FinancialInitial()) {
     on<FinancialLoadRequested>(_onFinancialLoadRequested);
-    on<FinancialMonthChanged>(_onFinancialMonthChanged);
     on<FinancialDataUpdated>(_onFinancialDataUpdated);
   }
 
@@ -38,22 +37,6 @@ class FinancialBloc extends Bloc<FinancialEvent, FinancialState> {
   ) async {
     // Show loading only if we don't have a state yet
     if (state is! FinancialLoaded) {
-      emit(FinancialLoading());
-    }
-
-    // Background sync - don't wait for it
-    unawaited(_repository.syncWithSheets());
-
-    _startDataSubscription(event.month);
-  }
-
-  Future<void> _onFinancialMonthChanged(
-    FinancialMonthChanged event,
-    Emitter<FinancialState> emit,
-  ) async {
-    // Only show full-screen loading if switching to a month we haven't loaded yet
-    if (state is! FinancialLoaded ||
-        (state as FinancialLoaded).month != event.month) {
       emit(FinancialLoading());
     }
 
@@ -244,8 +227,6 @@ class TenantPaymentStatus {
   final DateTime? paidDate;
   final String? roomNumber;
   final String? buildingName;
-
-  bool get hasPaid => status == PaymentStatus.paid;
 
   TenantPaymentStatus({
     required this.tenant,

@@ -28,10 +28,6 @@ class SheetCreated extends SheetState {
   List<Object> get props => [sheetId];
 }
 
-class SheetReset extends SheetState {}
-
-class SheetSynced extends SheetState {}
-
 class SheetError extends SheetState {
   final String message;
 

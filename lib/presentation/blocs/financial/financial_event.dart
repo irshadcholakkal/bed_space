@@ -16,15 +16,6 @@ class FinancialLoadRequested extends FinancialEvent {
   List<Object> get props => [month];
 }
 
-class FinancialMonthChanged extends FinancialEvent {
-  final String month;
-
-  const FinancialMonthChanged(this.month);
-
-  @override
-  List<Object> get props => [month];
-}
-
 class FinancialDataUpdated extends FinancialEvent {
   final String month;
   final List<TenantPaymentStatus> tenantPayments;

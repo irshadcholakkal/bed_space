@@ -1,499 +1,283 @@
-import 'package:go_router/go_router.dart';
-import '../../data/services/saas_service.dart';
-import 'employees_screen.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import '../widgets/pwa_install_tile.dart';
-import '../widgets/workspace_backup_tile.dart';
-import '../widgets/workspace_data_tile.dart';
-import '../../data/services/pwa_install.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../../data/repositories/sheet_repository.dart';
+import '../../data/services/pwa_install.dart';
+import '../../data/services/saas_service.dart';
 import '../blocs/auth/auth_bloc.dart';
-import '../blocs/sheet/sheet_bloc.dart';
 import '../theme/app_theme.dart';
+import '../widgets/pwa_install_tile.dart';
+import '../widgets/refresh_workspace.dart';
+import '../widgets/workspace_backup_tile.dart';
+import '../widgets/workspace_data_tile.dart';
+import 'employees_screen.dart';
 
-/// Settings Screen
-/// Shows logged-in account, sync, reset, and logout options
-class SettingsScreen extends StatelessWidget {
+/// Account, workspace, team and app settings.
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  static const _line = Color(0xFFEBEBEB);
+  static const _muted = AppTheme.secondaryTextColor;
+  bool _syncing = false;
+
+  void _say(String message) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
+
+  Future<void> _sync() async {
+    setState(() => _syncing = true);
+    // refreshWorkspace reports its own failure message.
+    final ok = await refreshWorkspace(context);
+    if (!mounted) return;
+    setState(() => _syncing = false);
+    if (ok) _say('Up to date with Google Sheets.');
+  }
+
+  Future<void> _openSheet(String sheetId) async {
+    final opened = await launchUrl(
+        Uri.https('docs.google.com', '/spreadsheets/d/$sheetId/edit'),
+        mode: LaunchMode.externalApplication);
+    if (!opened && mounted) _say('Could not open Google Sheets.');
+  }
+
+  Future<void> _checkForUpdate() async {
+    final result = await forcePwaUpdate();
+    if (!mounted || result == 'updating') return;
+    _say(result == 'latest'
+        ? 'You are on the latest version.'
+        : 'Could not check for updates. Check your connection and try again.');
+  }
+
+  Future<bool> _confirm(
+      {required String title,
+      required String message,
+      required String action,
+      bool destructive = false}) async {
+    final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: Text(title),
+              content: Text(message),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    style: destructive
+                        ? FilledButton.styleFrom(
+                            backgroundColor: AppTheme.errorColor)
+                        : null,
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(action)),
+              ],
+            ));
+    return accepted == true;
+  }
+
+  Future<void> _signOut() async {
+    if (await _confirm(
+            title: 'Sign out?',
+            message: 'Your workspace stays saved in Google Sheets.',
+            action: 'Sign out') &&
+        mounted) {
+      context.read<AuthBloc>().add(const AuthSignOutRequested());
+    }
+  }
+
+  /// Legacy mode only: the spreadsheet is remembered on this device, so
+  /// forgetting it lets the owner pick or create another one.
+  Future<void> _switchSpreadsheet() async {
+    if (!await _confirm(
+            title: 'Use a different spreadsheet?',
+            message:
+                'This device will forget the current spreadsheet and ask you '
+                'to choose or create one. Nothing in Google Sheets is deleted.',
+            action: 'Choose spreadsheet',
+            destructive: true) ||
+        !mounted) {
+      return;
+    }
+    final auth = context.read<AuthBloc>();
+    await SheetRepository().clearSheetId();
+    auth.add(const AuthCheckRequested());
+  }
+
+  /// A titled group of rows in one rounded card, separated by hairlines.
+  Widget _section(String? title, List<Widget> visible) {
+    if (visible.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 24),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (title != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Text(title,
+                style: const TextStyle(
+                    color: _muted, fontSize: 13, fontWeight: FontWeight.w600)),
+          ),
+        Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: _line)),
+          clipBehavior: Clip.antiAlias,
+          child: ListTileTheme(
+            data: const ListTileThemeData(
+                iconColor: AppTheme.textColor,
+                contentPadding: EdgeInsets.symmetric(horizontal: 16)),
+            child: Column(children: [
+              for (var i = 0; i < visible.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: 56, color: _line),
+                visible[i],
+              ],
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppTheme.backgroundColor,
+      backgroundColor: const Color(0xFFF7F7F7),
       appBar: AppBar(
-        title: Text(
-          'Settings',
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: AppTheme.textColor,
-                fontWeight: FontWeight.bold,
-              ),
-        ),
-        backgroundColor: AppTheme.backgroundColor,
-        elevation: 0,
-        centerTitle: false,
-      ),
-      body: BlocBuilder<AuthBloc, AuthState>(
-        builder: (context, authState) {
-          if (authState is AuthAuthenticated ||
-              authState is AuthAuthenticatedWithoutSheet) {
-            final userEmail = authState is AuthAuthenticated
-                ? authState.userEmail
-                : (authState as AuthAuthenticatedWithoutSheet).userEmail;
-
-            return ListView(
-              padding: const EdgeInsets.all(24),
+          title: const Text('Settings'),
+          backgroundColor: const Color(0xFFF7F7F7)),
+      body: BlocBuilder<AuthBloc, AuthState>(builder: (context, auth) {
+        final email = switch (auth) {
+          AuthAuthenticated(:final userEmail) => userEmail,
+          AuthAuthenticatedWithoutSheet(:final userEmail) => userEmail,
+          _ => null,
+        };
+        if (email == null) return const SizedBox.shrink();
+        final sheetId = auth is AuthAuthenticated ? auth.sheetId : null;
+        final saas = SaasService.configured;
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               children: [
-                if (kIsWeb) ...[
-                  const PwaInstallTile(),
-                  const SizedBox(height: 12),
-                  Container(
-                      decoration: AppTheme.cardDecoration,
-                      child: ListTile(
-                        leading: const Icon(CupertinoIcons.arrow_clockwise,
-                            color: AppTheme.primaryColor),
-                        title: const Text('Force update'),
-                        subtitle: const Text(
-                            'Check for the latest app version and reload.'),
-                        onTap: () async {
-                          final result = await forcePwaUpdate();
-                          if (context.mounted && result != 'updating') {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                                content: Text(result == 'latest'
-                                    ? 'You are using the latest version.'
-                                    : 'Could not update. Check your internet connection and try again.')));
-                          }
-                        },
-                      )),
-                  const SizedBox(height: 24),
-                ],
-                if (SaasService.configured && authState is AuthAuthenticated)
-                  ListTile(
-                    leading: const Icon(Icons.groups_outlined),
-                    title: const Text('Employees'),
-                    subtitle: const Text('Invite employees and manage permissions'),
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => const EmployeesScreen(),
-                    )),
+                Row(children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor:
+                        AppTheme.primaryColor.withValues(alpha: .1),
+                    child: Text(email.isEmpty ? '?' : email[0].toUpperCase(),
+                        style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.primaryColor)),
                   ),
-                if (SaasService.configured)
-                  ListTile(
-                    leading: const Icon(Icons.work_outline),
-                    title: const Text('Employee workspaces'),
-                    onTap: () => context.push('/employee-workspaces'),
-                  ),
-                if (SaasService.configured && authState is AuthAuthenticated) ...[
-                  const WorkspaceBackupTile(),
-                  WorkspaceDataTile(sheetId: authState.sheetId),
-                ],
-                // Account Section
-                Text(
-                  'Account',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.textColor,
-                      ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: AppTheme.cardDecoration,
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 30,
-                        backgroundColor:
-                            AppTheme.primaryColor.withValues(alpha: 0.1),
-                        child: Text(
-                          userEmail.isNotEmpty
-                              ? userEmail[0].toUpperCase()
-                              : 'U',
-                          style: const TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.primaryColor,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 20),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              userEmail,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: AppTheme.textColor,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Authenticated via Google',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: AppTheme.secondaryTextColor,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 32),
-
-                // Sheet Info Section
-                if (authState is AuthAuthenticated) ...[
-                  Text(
-                    'Data Source',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.textColor,
-                        ),
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 32),
-                    decoration: AppTheme.cardDecoration,
+                  const SizedBox(width: 14),
+                  Expanded(
                     child: Column(
-                      children: [
-                        ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 24,
-                            vertical: 8,
-                          ),
-                          leading: const Icon(
-                            CupertinoIcons.table,
-                            color: AppTheme.primaryColor,
-                          ),
-                          title: const Text(
-                            'Sheet Name',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.textColor,
-                            ),
-                          ),
-                          subtitle: Text(
-                            'BedSpace_$userEmail',
-                            style: TextStyle(
-                              color: AppTheme.secondaryTextColor,
-                            ),
-                          ),
-                        ),
-                        Divider(
-                            height: 1,
-                            color: Colors.grey.withValues(alpha: 0.1)),
-                        ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 24,
-                            vertical: 8,
-                          ),
-                          leading: const Icon(
-                            CupertinoIcons.link,
-                            color: AppTheme.primaryColor,
-                          ),
-                          title: const Text(
-                            'Sheet ID',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.textColor,
-                            ),
-                          ),
-                          trailing: IconButton(
-                            icon: const Icon(
-                              CupertinoIcons.doc_on_doc,
-                              size: 20,
-                              color: AppTheme.primaryColor,
-                            ),
-                            onPressed: () {
-                              Clipboard.setData(
-                                ClipboardData(text: authState.sheetId),
-                              );
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Sheet ID copied to clipboard'),
-                                  backgroundColor: AppTheme.successColor,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(email,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.textColor)),
+                          const Text('Signed in',
+                              style: TextStyle(color: _muted, fontSize: 13)),
+                        ]),
+                  ),
+                ]),
+                if (sheetId != null)
+                  _section('Workspace', [
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.table),
+                      title: const Text('Google Sheet'),
+                      subtitle: const Text('Open in Google Sheets'),
+                      onTap: () => _openSheet(sheetId),
+                      trailing: IconButton(
+                        tooltip: 'Copy sheet ID',
+                        icon: const Icon(CupertinoIcons.doc_on_doc, size: 18),
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: sheetId));
+                          if (mounted) _say('Sheet ID copied.');
+                        },
+                      ),
                     ),
-                  ),
-                ],
-
-                // Actions Section
-                Text(
-                  'Actions',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.textColor,
-                      ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  decoration: AppTheme.cardDecoration,
-                  child: Column(
-                    children: [
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.arrow_2_circlepath),
+                      title: const Text('Sync now'),
+                      subtitle: const Text('Send saved changes and refresh'),
+                      trailing: _syncing
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : null,
+                      onTap: _syncing ? null : _sync,
+                    ),
+                    if (saas) const WorkspaceBackupTile(),
+                    if (saas) WorkspaceDataTile(sheetId: sheetId),
+                  ]),
+                if (saas)
+                  _section('Team', [
+                    if (sheetId != null)
                       ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 8,
-                        ),
-                        leading: const Icon(
-                          CupertinoIcons.arrow_2_circlepath,
-                          color: AppTheme.primaryColor,
-                        ),
-                        title: const Text(
-                          'Re-sync Sheet',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          'Refresh data from Google Sheets',
-                          style: TextStyle(color: AppTheme.secondaryTextColor),
-                        ),
-                        onTap: () {
-                          context.read<SheetBloc>().add(
-                                const SheetSyncRequested(),
-                              );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Sheet synced'),
-                              backgroundColor: AppTheme.successColor,
-                            ),
-                          );
-                        },
+                        leading: const Icon(Icons.groups_outlined),
+                        title: const Text('Employees'),
+                        subtitle: const Text('Invite people and set access'),
+                        trailing:
+                            const Icon(CupertinoIcons.chevron_right, size: 16),
+                        onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                                builder: (_) => const EmployeesScreen())),
                       ),
-                      Divider(
-                          height: 1, color: Colors.grey.withValues(alpha: 0.1)),
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 8,
-                        ),
-                        leading: const Icon(
-                          CupertinoIcons.trash,
-                          color: AppTheme.errorColor,
-                        ),
-                        title: const Text(
-                          'Reset Local Data',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textColor,
-                          ),
-                        ),
-                        subtitle: Text(
-                          'Clear local sheet reference',
-                          style: TextStyle(color: AppTheme.secondaryTextColor),
-                        ),
-                        onTap: () {
-                          _showResetConfirmation(context);
-                        },
-                      ),
-                      Divider(
-                          height: 1, color: Colors.grey.withValues(alpha: 0.1)),
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 8,
-                        ),
-                        leading: const Icon(
-                          CupertinoIcons.square_arrow_right,
-                          color: AppTheme.textColor,
-                        ),
-                        title: const Text(
-                          'Logout',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        onTap: () {
-                          _showLogoutConfirmation(context);
-                        },
-                      ),
-                    ],
+                    ListTile(
+                      leading: const Icon(Icons.work_outline),
+                      title: const Text('Workspaces I work in'),
+                      subtitle: const Text('Owners who invited you'),
+                      trailing:
+                          const Icon(CupertinoIcons.chevron_right, size: 16),
+                      onTap: () => context.push('/employee-workspaces'),
+                    ),
+                  ]),
+                if (kIsWeb)
+                  _section('App', [
+                    const PwaInstallTile(),
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.arrow_clockwise),
+                      title: const Text('Check for updates'),
+                      onTap: _checkForUpdate,
+                    ),
+                  ]),
+                _section(null, [
+                  if (!saas && sheetId != null)
+                    ListTile(
+                      leading:
+                          const Icon(CupertinoIcons.arrow_right_arrow_left),
+                      title: const Text('Use a different spreadsheet'),
+                      onTap: _switchSpreadsheet,
+                    ),
+                  ListTile(
+                    leading: const Icon(CupertinoIcons.square_arrow_right,
+                        color: AppTheme.errorColor),
+                    title: const Text('Sign out',
+                        style: TextStyle(color: AppTheme.errorColor)),
+                    onTap: _signOut,
                   ),
-                ),
-                const SizedBox(height: 32),
-              ],
-            );
-          }
-
-          return const SizedBox.shrink();
-        },
-      ),
-    );
-  }
-
-  void _showResetConfirmation(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                const Icon(CupertinoIcons.exclamationmark_triangle,
-                    color: AppTheme.errorColor),
-                const SizedBox(width: 12),
-                const Text(
-                  'Reset Local Sheet?',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppTheme.textColor,
-                  ),
-                ),
+                ]),
               ],
             ),
-            const SizedBox(height: 16),
-            const Text(
-              'This will clear the local sheet reference. You will need to create or select a sheet again on your next login. Your data on Google Sheets will remain safe.',
-              style: TextStyle(
-                fontSize: 16,
-                color: AppTheme.secondaryTextColor,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 32),
-            ElevatedButton(
-              onPressed: () {
-                context.read<SheetBloc>().add(const SheetResetRequested());
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Local sheet reference cleared'),
-                    backgroundColor: AppTheme.warningColor,
-                  ),
-                );
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.errorColor,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: const Text('Reset Sheet Reference'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () => Navigator.pop(context),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: const Text('Cancel'),
-            ),
-            const SizedBox(height: 16),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showLogoutConfirmation(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                const Icon(CupertinoIcons.square_arrow_right,
-                    color: AppTheme.textColor),
-                const SizedBox(width: 12),
-                const Text(
-                  'Logout',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppTheme.textColor,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Are you sure you want to logout from your account?',
-              style: TextStyle(
-                fontSize: 16,
-                color: AppTheme.secondaryTextColor,
-              ),
-            ),
-            const SizedBox(height: 32),
-            ElevatedButton(
-              onPressed: () {
-                context.read<AuthBloc>().add(const AuthSignOutRequested());
-                Navigator.pop(context);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.textColor,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: const Text('Logout'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () => Navigator.pop(context),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: const Text('Cancel'),
-            ),
-            const SizedBox(height: 16),
-          ],
-        ),
-      ),
+          ),
+        );
+      }),
     );
   }
 }

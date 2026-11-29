@@ -16,6 +16,7 @@ import 'package:http/http.dart' as http;
 import '../../data/services/saas_service.dart';
 import '../../data/services/google_drive_service.dart';
 import '../../data/repositories/sheet_repository.dart';
+import 'error_info.dart';
 
 Future<void> showWhatsAppDraft(BuildContext context,
     {required String message, String phone = ''}) async {
@@ -201,8 +202,9 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Unable to create document: $error')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                'Could not create the document. ${friendlyMessage(error)}')));
       }
     } finally {
       if (mounted) setState(() => busy = false);

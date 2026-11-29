@@ -105,4 +105,65 @@ void main() {
     expect(find.text('Protected workspace'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  AccountAccess savedAccess({bool allowed = true}) => AccountAccess.fromJson({
+        'allowed': allowed,
+        'suspended': false,
+        'server_now': DateTime.now().toUtc().toIso8601String(),
+        'access_until': DateTime.now()
+            .toUtc()
+            .add(const Duration(days: 10))
+            .toIso8601String(),
+        'trial_ends_at': DateTime.now().toUtc().toIso8601String(),
+        'paid_until': null,
+      });
+
+  testWidgets(
+      'a saved membership opens the workspace before the server answers',
+      (tester) async {
+    final server = Completer<AccountAccess>();
+    await tester.pumpWidget(MaterialApp(
+        home: SubscriptionGate(
+            loadCachedAccess: () async => savedAccess(),
+            loadAccess: () => server.future,
+            child: const Scaffold(body: Text('Protected workspace')))));
+    await tester.pump();
+    expect(find.text('Protected workspace'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    server.complete(savedAccess());
+    await tester.pumpAndSettle();
+    expect(find.text('Protected workspace'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an unreachable server keeps a saved membership open',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        home: SubscriptionGate(
+            loadCachedAccess: () async => savedAccess(),
+            loadAccess: () async => throw MembershipCheckFailure.connection,
+            child: const Scaffold(body: Text('Protected workspace')))));
+    await tester.pumpAndSettle();
+    expect(find.text('Protected workspace'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the server can still close a workspace opened from the cache',
+      (tester) async {
+    for (final answer in <Future<AccountAccess> Function()>[
+      () async => savedAccess(allowed: false),
+      () async => throw MembershipCheckFailure.session,
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+          home: SubscriptionGate(
+              key: UniqueKey(),
+              loadCachedAccess: () async => savedAccess(),
+              loadAccess: answer,
+              child: const Scaffold(body: Text('Protected workspace')))));
+      await tester.pumpAndSettle();
+      expect(find.text('Protected workspace'), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
 }

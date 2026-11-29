@@ -10,6 +10,7 @@ import '../../data/repositories/sheet_repository.dart';
 import '../../data/services/google_drive_service.dart';
 import '../../data/services/google_sheets_service.dart';
 import 'package:provider/provider.dart';
+import 'error_info.dart';
 
 class _MediaSelection {
   PlatformFile file;
@@ -64,7 +65,7 @@ class RoomMediaPickerState extends State<RoomMediaPicker> {
         }
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = friendlyMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -124,7 +125,7 @@ class RoomMediaPickerState extends State<RoomMediaPicker> {
       }
       return [..._saved, ..._files.map((item) => item.uploaded!)];
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = friendlyMessage(error));
       rethrow;
     } finally {
       client.close();
@@ -305,7 +306,7 @@ Future<void> showRoomMediaEditor(BuildContext context, RoomModel room) async {
                                   if (context.mounted) {
                                     update(() {
                                       saving = false;
-                                      error = exception.toString();
+                                      error = friendlyMessage(exception);
                                     });
                                   }
                                 }

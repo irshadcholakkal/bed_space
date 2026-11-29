@@ -11,6 +11,7 @@ import '../../data/models/expense_model.dart';
 import '../theme/app_theme.dart';
 import '../widgets/sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
+import '../widgets/page_status.dart';
 
 class TenantPaymentsScreen extends StatefulWidget {
   const TenantPaymentsScreen({super.key});
@@ -45,19 +46,11 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
         child: BlocBuilder<FinancialBloc, FinancialState>(
           builder: (context, state) {
             if (state is FinancialInitial) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppTheme.primaryColor),
-              );
+              return const SkeletonDashboard();
             }
 
             if (state is FinancialLoading) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppTheme.primaryColor),
-              );
-            }
-
-            if (state is FinancialError) {
-              return Center(child: Text('Error: ${state.message}'));
+              return const SkeletonDashboard();
             }
 
             if (state is FinancialLoaded) {
@@ -1020,7 +1013,6 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                                 });
 
                                 // Use the captured bloc directly
-                                // financialBloc.add(FinancialMonthChanged(newMonthStr));
                                 financialBloc.add(
                                     FinancialLoadRequested(month: newMonthStr));
                                 await Future.delayed(

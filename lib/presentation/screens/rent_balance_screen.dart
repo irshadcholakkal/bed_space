@@ -13,6 +13,7 @@ import '../theme/app_theme.dart';
 import '../widgets/sharing_actions.dart';
 import '../../data/models/billing_snapshot.dart';
 import '../widgets/refresh_workspace.dart';
+import '../widgets/page_status.dart';
 
 class RentBalanceScreen extends StatefulWidget {
   final String tenantId;
@@ -63,9 +64,7 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
             context.read<ManagementBloc>().add(
                   LoadTenantBalance(widget.tenantId),
                 );
-            return const Center(
-              child: CircularProgressIndicator(color: AppTheme.primaryColor),
-            );
+            return const SkeletonDetail();
           }
 
           if (state is ManagementLoaded) {
@@ -75,9 +74,7 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
 
             final balance = state.tenantBalance;
             if (balance.isEmpty && state.isLoading) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppTheme.primaryColor),
-              );
+              return const SkeletonDetail();
             }
 
             // If we have data, show it.

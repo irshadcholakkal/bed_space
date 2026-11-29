@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../blocs/dashboard/dashboard_bloc.dart';
 import '../theme/app_theme.dart';
+import '../widgets/page_status.dart';
 import '../widgets/stat_card.dart';
 
 /// Dashboard Screen
@@ -28,37 +29,14 @@ class DashboardScreen extends StatelessWidget {
       ),
       body: BlocBuilder<DashboardBloc, DashboardState>(
         builder: (context, state) {
-          if (state is DashboardLoading) {
-            return const Center(child: CircularProgressIndicator());
-          }
+          if (state is DashboardLoading) return const SkeletonDashboard();
 
           if (state is DashboardError) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(
-                    CupertinoIcons.exclamationmark_circle,
-                    size: 64,
-                    color: AppTheme.errorColor,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Error: ${state.message}',
-                    style: const TextStyle(color: AppTheme.textColor),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton(
-                    onPressed: () {
-                      context.read<DashboardBloc>().add(
-                            const DashboardLoadRequested(),
-                          );
-                    },
-                    child: const Text('Retry'),
-                  ),
-                ],
-              ),
+            return PageError(
+              error: state.message,
+              onRetry: () => context
+                  .read<DashboardBloc>()
+                  .add(const DashboardLoadRequested()),
             );
           }
 
@@ -110,22 +88,6 @@ class DashboardScreen extends StatelessWidget {
                             color: AppTheme.secondaryColor,
                             onTap: () {
                               context.push('/rooms/manage');
-                              // Navigator.push(
-                              //   context,
-                              //   MaterialPageRoute(
-                              //     builder: (_) => MultiBlocProvider(
-                              //       providers: [
-                              //         BlocProvider.value(
-                              //           value: context.read<RoomBloc>(),
-                              //         ),
-                              //         BlocProvider.value(
-                              //           value: context.read<ManagementBloc>(),
-                              //         ),
-                              //       ],
-                              //       child: const RoomsScreen(),
-                              //     ),
-                              //   ),
-                              // );
                             },
                           ),
                         ),

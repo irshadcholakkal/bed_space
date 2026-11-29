@@ -11,6 +11,8 @@ import '../../data/models/room_model.dart';
 import '../../data/models/building_model.dart';
 import '../theme/app_theme.dart';
 import '../widgets/refresh_workspace.dart';
+import '../widgets/page_status.dart';
+import '../widgets/error_info.dart';
 
 class RoomsManagementScreen extends StatefulWidget {
   const RoomsManagementScreen({super.key});
@@ -84,41 +86,15 @@ class _RoomsManagementScreenState extends State<RoomsManagementScreen> {
                   .compareTo(b.displayName(state.rooms)));
 
             if (state.isLoading && state.rooms.isEmpty) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppTheme.primaryColor),
-              );
+              return const SkeletonList(header: false);
             }
 
             if (state.error != null && state.rooms.isEmpty) {
-              return Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      CupertinoIcons.exclamationmark_circle,
-                      size: 64,
-                      color: AppTheme.errorColor,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Error: ${state.error}',
-                      style: const TextStyle(color: AppTheme.textColor),
-                    ),
-                    const SizedBox(height: 16),
-                    ElevatedButton(
-                      onPressed: () {
-                        context.read<ManagementBloc>().add(const LoadRooms());
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primaryColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
-                        ),
-                      ),
-                      child: const Text('Retry'),
-                    ),
-                  ],
-                ),
+              return PageError(
+                error: state.error,
+                onRetry: () {
+                  context.read<ManagementBloc>().add(const LoadRooms());
+                },
               );
             }
 
@@ -372,25 +348,6 @@ class _RoomsManagementScreenState extends State<RoomsManagementScreen> {
                                             ],
                                           ),
                                         ),
-                                        // trailing: IconButton(
-                                        //   icon: const Icon(
-                                        //     CupertinoIcons.creditcard,
-                                        //     color: AppTheme.primaryColor,
-                                        //   ),
-                                        //   tooltip: 'Finance & Expenses',
-                                        //   onPressed: () {
-                                        //     final bloc = context.read<ManagementBloc>();
-                                        //     Navigator.push(
-                                        //       context,
-                                        //       MaterialPageRoute(
-                                        //         builder: (context) => BlocProvider.value(
-                                        //           value: bloc,
-                                        //           child: RoomExpensesScreen(room: room),
-                                        //         ),
-                                        //       ),
-                                        //     );
-                                        //   },
-                                        // ),
                                       ),
                                     ),
                                   );
@@ -768,7 +725,8 @@ class _RoomsManagementScreenState extends State<RoomsManagementScreen> {
                                       if (context.mounted) {
                                         setState(() {
                                           saving = false;
-                                          validationError = error.toString();
+                                          validationError =
+                                              friendlyMessage(error);
                                         });
                                       }
                                     }
@@ -796,274 +754,4 @@ class _RoomsManagementScreenState extends State<RoomsManagementScreen> {
       ),
     );
   }
-
-  // void _showEditRoomDialog(BuildContext context, RoomModel room) {
-  //   final managementBloc = context.read<ManagementBloc>();
-  //   final roomNumberController = TextEditingController(text: room.roomNumber);
-  //   final capacityController = TextEditingController(
-  //     text: room.totalCapacity.toString(),
-  //   );
-  //   final lowerBedsController = TextEditingController(
-  //     text: room.lowerBedsCount.toString(),
-  //   );
-  //   final upperBedsController = TextEditingController(
-  //     text: room.upperBedsCount.toString(),
-  //   );
-  //   final lowerRentController = TextEditingController(
-  //     text: room.lowerBedRent.toString(),
-  //   );
-  //   final upperRentController = TextEditingController(
-  //     text: room.upperBedRent.toString(),
-  //   );
-
-  //   showModalBottomSheet(
-  //     context: context,
-  //     isScrollControlled: true,
-  //     backgroundColor: Colors.transparent,
-  //     builder: (context) => BlocProvider.value(
-  //       value: managementBloc,
-  //       child: Container(
-  //         padding: EdgeInsets.only(
-  //           bottom: MediaQuery.of(context).viewInsets.bottom,
-  //         ),
-  //         decoration: const BoxDecoration(
-  //           color: Colors.white,
-  //           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-  //         ),
-  //         child: SingleChildScrollView(
-  //           padding: const EdgeInsets.all(24),
-  //           child: Column(
-  //             mainAxisSize: MainAxisSize.min,
-  //             crossAxisAlignment: CrossAxisAlignment.stretch,
-  //             children: [
-  //               Center(
-  //                 child: Container(
-  //                   width: 40,
-  //                   height: 4,
-  //                   decoration: BoxDecoration(
-  //                     color: Colors.grey.shade300,
-  //                     borderRadius: BorderRadius.circular(2),
-  //                   ),
-  //                 ),
-  //               ),
-  //               const SizedBox(height: 24),
-  //               Row(
-  //                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-  //                 children: [
-  //                   const Text(
-  //                     'Edit Room',
-  //                     style: TextStyle(
-  //                       fontSize: 20,
-  //                       fontWeight: FontWeight.bold,
-  //                       color: AppTheme.textColor,
-  //                     ),
-  //                   ),
-  //                   IconButton(
-  //                     icon: const Icon(
-  //                       CupertinoIcons.trash,
-  //                       color: AppTheme.errorColor,
-  //                     ),
-  //                     onPressed: () {
-  //                       Navigator.pop(context);
-  //                       _showDeleteConfirmation(context, room);
-  //                     },
-  //                   ),
-  //                 ],
-  //               ),
-  //               const SizedBox(height: 24),
-  //               TextField(
-  //                 controller: roomNumberController,
-  //                 decoration: const InputDecoration(
-  //                   labelText: 'Room Number',
-  //                   prefixIcon: Icon(CupertinoIcons.rectangle_split_3x1),
-  //                 ),
-  //               ),
-  //               const SizedBox(height: 16),
-  //               TextField(
-  //                 controller: capacityController,
-  //                 decoration: const InputDecoration(
-  //                   labelText: 'Total Capacity',
-  //                   prefixIcon: Icon(CupertinoIcons.person_2),
-  //                 ),
-  //                 keyboardType: TextInputType.number,
-  //               ),
-  //               const SizedBox(height: 16),
-  //               Row(
-  //                 children: [
-  //                   Expanded(
-  //                     child: TextField(
-  //                       controller: lowerBedsController,
-  //                       decoration: const InputDecoration(
-  //                         labelText: 'Lower Beds',
-  //                         prefixIcon: Icon(CupertinoIcons.bed_double),
-  //                       ),
-  //                       keyboardType: TextInputType.number,
-  //                     ),
-  //                   ),
-  //                   const SizedBox(width: 16),
-  //                   Expanded(
-  //                     child: TextField(
-  //                       controller: upperBedsController,
-  //                       decoration: const InputDecoration(
-  //                         labelText: 'Upper Beds',
-  //                         prefixIcon: Icon(CupertinoIcons.bed_double),
-  //                       ),
-  //                       keyboardType: TextInputType.number,
-  //                     ),
-  //                   ),
-  //                 ],
-  //               ),
-  //               const SizedBox(height: 16),
-  //               Row(
-  //                 children: [
-  //                   Expanded(
-  //                     child: TextField(
-  //                       controller: lowerRentController,
-  //                       decoration: const InputDecoration(
-  //                         labelText: 'Lower Rent',
-  //                         prefixIcon: Icon(CupertinoIcons.money_dollar_circle),
-  //                       ),
-  //                       keyboardType: TextInputType.number,
-  //                     ),
-  //                   ),
-  //                   const SizedBox(width: 16),
-  //                   Expanded(
-  //                     child: TextField(
-  //                       controller: upperRentController,
-  //                       decoration: const InputDecoration(
-  //                         labelText: 'Upper Rent',
-  //                         prefixIcon: Icon(CupertinoIcons.money_dollar_circle),
-  //                       ),
-  //                       keyboardType: TextInputType.number,
-  //                     ),
-  //                   ),
-  //                 ],
-  //               ),
-  //               const SizedBox(height: 32),
-  //               ElevatedButton(
-  //                 onPressed: () {
-  //                   final updated = RoomModel(
-  //                     roomId: room.roomId,
-  //                     buildingId: room.buildingId,
-  //                     roomNumber: roomNumberController.text,
-  //                     totalCapacity: int.tryParse(capacityController.text) ?? 2,
-  //                     lowerBedsCount:
-  //                         int.tryParse(lowerBedsController.text) ?? 1,
-  //                     upperBedsCount:
-  //                         int.tryParse(upperBedsController.text) ?? 1,
-  //                     lowerBedRent:
-  //                         double.tryParse(lowerRentController.text) ?? 0,
-  //                     upperBedRent:
-  //                         double.tryParse(upperRentController.text) ?? 0,
-  //                     utilityCostMonthly: 0,
-  //                   );
-  //                   managementBloc.add(UpdateRoom(updated));
-  //                   Navigator.pop(context);
-  //                 },
-  //                 style: ElevatedButton.styleFrom(
-  //                   padding: const EdgeInsets.symmetric(vertical: 16),
-  //                   shape: RoundedRectangleBorder(
-  //                     borderRadius: BorderRadius.circular(12),
-  //                   ),
-  //                 ),
-  //                 child: const Text('Save Changes'),
-  //               ),
-  //               const SizedBox(height: 16),
-  //             ],
-  //           ),
-  //         ),
-  //       ),
-  //     ),
-  //   );
-  // }
-
-  // void _showDeleteConfirmation(BuildContext context, RoomModel room) {
-  //   final managementBloc = context.read<ManagementBloc>();
-  //   showModalBottomSheet(
-  //     context: context,
-  //     backgroundColor: Colors.transparent,
-  //     builder: (context) => Container(
-  //       padding: const EdgeInsets.all(24),
-  //       decoration: const BoxDecoration(
-  //         color: Colors.white,
-  //         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-  //       ),
-  //       child: Column(
-  //         mainAxisSize: MainAxisSize.min,
-  //         crossAxisAlignment: CrossAxisAlignment.stretch,
-  //         children: [
-  //           Center(
-  //             child: Container(
-  //               width: 40,
-  //               height: 4,
-  //               decoration: BoxDecoration(
-  //                 color: Colors.grey.shade300,
-  //                 borderRadius: BorderRadius.circular(2),
-  //               ),
-  //             ),
-  //           ),
-  //           const SizedBox(height: 24),
-  //           const Text(
-  //             'Delete Room?',
-  //             textAlign: TextAlign.center,
-  //             style: TextStyle(
-  //               fontSize: 20,
-  //               fontWeight: FontWeight.bold,
-  //               color: AppTheme.errorColor,
-  //             ),
-  //           ),
-  //           const SizedBox(height: 16),
-  //           Text(
-  //             'Are you sure you want to delete Room ${room.roomNumber}? This action cannot be undone.',
-  //             textAlign: TextAlign.center,
-  //             style: const TextStyle(
-  //               color: AppTheme.secondaryTextColor,
-  //               fontSize: 16,
-  //             ),
-  //           ),
-  //           const SizedBox(height: 32),
-  //           Row(
-  //             children: [
-  //               Expanded(
-  //                 child: OutlinedButton(
-  //                   onPressed: () => Navigator.pop(context),
-  //                   style: OutlinedButton.styleFrom(
-  //                     padding: const EdgeInsets.symmetric(vertical: 16),
-  //                     shape: RoundedRectangleBorder(
-  //                       borderRadius: BorderRadius.circular(12),
-  //                     ),
-  //                   ),
-  //                   child: const Text('Cancel'),
-  //                 ),
-  //               ),
-  //               const SizedBox(width: 16),
-  //               Expanded(
-  //                 child: ElevatedButton(
-  //                   onPressed: () {
-  //                     if (room.roomId != null) {
-  //                       managementBloc.add(DeleteRoom(room.roomId!));
-  //                     }
-  //                     Navigator.pop(context);
-  //                   },
-  //                   style: ElevatedButton.styleFrom(
-  //                     backgroundColor: AppTheme.errorColor,
-  //                     padding: const EdgeInsets.symmetric(vertical: 16),
-  //                     shape: RoundedRectangleBorder(
-  //                       borderRadius: BorderRadius.circular(12),
-  //                     ),
-  //                   ),
-  //                   child: const Text(
-  //                     'Delete',
-  //                     style: TextStyle(color: Colors.white),
-  //                   ),
-  //                 ),
-  //               ),
-  //             ],
-  //           ),
-  //           const SizedBox(height: 16),
-  //         ],
-  //       ),
-  //     ),
-  //   );
-  // }
 }

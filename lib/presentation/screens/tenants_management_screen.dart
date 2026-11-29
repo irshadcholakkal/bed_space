@@ -13,6 +13,7 @@ import '../widgets/tenant_transfer_dialog.dart';
 import '../../data/models/billing_snapshot.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/tenant_dialogs.dart' as dialogs;
+import '../widgets/page_status.dart';
 
 class TenantsManagementScreen extends StatefulWidget {
   const TenantsManagementScreen({super.key});
@@ -137,45 +138,17 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
               builder: (context, state) {
                 if (state is ManagementLoaded) {
                   if (state.isLoading && state.tenants.isEmpty) {
-                    return const Center(
-                      child: CircularProgressIndicator(
-                        color: AppTheme.primaryColor,
-                      ),
-                    );
+                    return const SkeletonList(header: false);
                   }
 
                   if (state.error != null && state.tenants.isEmpty) {
-                    return Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(
-                            CupertinoIcons.exclamationmark_circle,
-                            size: 64,
-                            color: AppTheme.errorColor,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            'Error: ${state.error}',
-                            style: const TextStyle(color: AppTheme.textColor),
-                          ),
-                          const SizedBox(height: 16),
-                          ElevatedButton(
-                            onPressed: () {
-                              context.read<ManagementBloc>().add(
-                                    const LoadTenants(),
-                                  );
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.primaryColor,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(25),
-                              ),
-                            ),
-                            child: const Text('Retry'),
-                          ),
-                        ],
-                      ),
+                    return PageError(
+                      error: state.error,
+                      onRetry: () {
+                        context.read<ManagementBloc>().add(
+                              const LoadTenants(),
+                            );
+                      },
                     );
                   }
 
@@ -416,7 +389,8 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
                                     );
                                     break;
                                   case 'edit':
-                                    dialogs.showEditTenantDialog(context, tenant);
+                                    dialogs.showEditTenantDialog(
+                                        context, tenant);
                                     break;
                                   case 'checkout':
                                     dialogs.showCheckoutDialog(
@@ -426,7 +400,8 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
                                     );
                                     break;
                                   case 'delete':
-                                    dialogs.showDeleteTenantDialog(context, tenant);
+                                    dialogs.showDeleteTenantDialog(
+                                        context, tenant);
                                     break;
                                 }
                               },

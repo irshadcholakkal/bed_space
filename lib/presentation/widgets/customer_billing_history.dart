@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../data/services/saas_service.dart';
 import '../../data/services/subscription_service.dart';
+import 'page_status.dart';
 
 class CustomerBillingHistory extends StatefulWidget {
   final AccountAccess? access;
@@ -52,15 +53,21 @@ class _CustomerBillingHistoryState extends State<CustomerBillingHistory> {
               future: _data,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
-                  return const Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Text(
-                          'Payment history could not be loaded. Please try again later!.'));
+                  return PageError(
+                      title: 'Could not load payment history',
+                      error: snapshot.error);
                 }
                 if (!snapshot.hasData) {
-                  return const Padding(
-                      padding: EdgeInsets.all(16),
-                      child: CircularProgressIndicator());
+                  return const Shimmer(
+                      child: Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Column(children: [
+                            SkeletonBox(height: 16),
+                            SizedBox(height: 12),
+                            SkeletonBox(widthFactor: .7),
+                            SizedBox(height: 12),
+                            SkeletonBox(widthFactor: .5),
+                          ])));
                 }
                 final profile = snapshot.data!['profile'] as Map?;
                 final payments = snapshot.data!['payments'] as List;

@@ -42,29 +42,19 @@ class _PwaInstallTileState extends State<PwaInstallTile> {
   }
 
   @override
-  Widget build(BuildContext context) => Container(
-      decoration: AppTheme.cardDecoration,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-        leading: const Icon(CupertinoIcons.arrow_down_circle,
-            color: AppTheme.primaryColor),
-        title: Text(
-            _installed ? 'Bedspace is installed' : 'Install Bedspace app',
-            style: const TextStyle(
-                fontWeight: FontWeight.w600, color: AppTheme.textColor)),
+  Widget build(BuildContext context) => ListTile(
+        leading: const Icon(CupertinoIcons.arrow_down_circle),
+        title: Text(_installed ? 'App installed' : 'Install app'),
         subtitle: Text(_installed
-            ? 'Open Bedspace from your home screen or app launcher.'
-            : 'Add Bedspace to your home screen for quick access.'),
+            ? 'Open Bedspace from your home screen.'
+            : 'Add Bedspace to your home screen.'),
         trailing: _busy
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2))
-            : Icon(
-                _installed
-                    ? CupertinoIcons.checkmark_circle
-                    : CupertinoIcons.chevron_right,
-                size: 20),
+            ? const SizedBox.square(
+                dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : _installed
+                ? const Icon(CupertinoIcons.checkmark_circle,
+                    size: 18, color: AppTheme.successColor)
+                : null,
         onTap: _installed || _busy ? null : _installApp,
-      ));
+      );
 }

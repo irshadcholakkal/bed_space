@@ -12,6 +12,7 @@ import '../widgets/room_delete_dialog.dart';
 import '../widgets/room_media_picker.dart';
 import '../widgets/room_sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
+import '../widgets/page_status.dart';
 
 const _paper = AppTheme.backgroundColor;
 const _ink = AppTheme.textColor;
@@ -131,11 +132,9 @@ class _PropertyPortfolioScreenState extends State<PropertyPortfolioScreen> {
             ),
             body: SafeArea(child: BlocBuilder<ManagementBloc, ManagementState>(
                 builder: (context, state) {
-              if (state is! ManagementLoaded) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (state.isLoading && state.buildings.isEmpty) {
-                return const Center(child: CircularProgressIndicator());
+              if (state is! ManagementLoaded ||
+                  (state.isLoading && state.buildings.isEmpty)) {
+                return const SkeletonDashboard();
               }
               final room = state.rooms
                   .where((r) => r.roomId == widget.roomId)
@@ -191,7 +190,7 @@ class _PropertyPortfolioScreenState extends State<PropertyPortfolioScreen> {
               return RefreshIndicator(
                 onRefresh: () => refreshWorkspace(context),
                 child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
+                    physics: const AlwaysScrollableScrollPhysics(),
                     padding: EdgeInsets.symmetric(
                         horizontal:
                             MediaQuery.sizeOf(context).width >= 960 ? 48 : 20,
@@ -325,14 +324,6 @@ class _PropertyPortfolioScreenState extends State<PropertyPortfolioScreen> {
                                     if (state.isLoading)
                                       const LinearProgressIndicator(
                                           minHeight: 2),
-                                    if (state.error != null)
-                                      Padding(
-                                          padding:
-                                              const EdgeInsets.only(bottom: 16),
-                                          child: Text(
-                                              'Could not refresh: ${state.error}',
-                                              style: const TextStyle(
-                                                  color: _cost))),
                                     _summary(
                                         totals,
                                         '${scopedRooms.where((r) => !r.isSubroom).length} rooms  |  '

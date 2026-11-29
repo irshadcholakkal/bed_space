@@ -7,6 +7,7 @@ import '../../data/models/bed_model.dart';
 import '../../data/models/booking_model.dart';
 import '../../data/repositories/management_repository.dart';
 import '../blocs/management/management_bloc.dart';
+import 'error_info.dart';
 
 Future<void> showBookingDialog(BuildContext context, {String? bedId}) async {
   final bloc = context.read<ManagementBloc>();
@@ -112,7 +113,7 @@ class _BookingDialogState extends State<_BookingDialog> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = error.toString();
+          _error = friendlyMessage(error);
         });
       }
     }

@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../data/services/billing_admin_service.dart';
+import '../widgets/page_status.dart';
 
 String _date(dynamic value) => value == null
     ? '-'
@@ -183,12 +184,12 @@ class _BillingAdminScreenState extends State<BillingAdminScreen> {
                         future: future,
                         builder: (context, snapshot) {
                           if (snapshot.hasError) {
-                            return const Text(
-                                'Could not load customer billing details.');
+                            return PageError(
+                                title: 'Could not load billing details',
+                                error: snapshot.error);
                           }
                           if (!snapshot.hasData) {
-                            return const Center(
-                                child: CircularProgressIndicator());
+                            return const SkeletonDetail();
                           }
                           final payments = snapshot.data!['payments'] as List;
                           final audit = snapshot.data!['audit'] as List;

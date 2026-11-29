@@ -41,12 +41,3 @@ class FinancialLoaded extends FinancialState {
         monthExpenses,
       ];
 }
-
-class FinancialError extends FinancialState {
-  final String message;
-
-  const FinancialError(this.message);
-
-  @override
-  List<Object> get props => [message];
-}

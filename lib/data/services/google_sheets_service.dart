@@ -1,18 +1,16 @@
-/// Google Sheets API Service
+/// Reads and writes the customer's own Google Sheet with the Sheets API.
+///
+/// The owner's requests go straight from the device to Google with their
+/// access token (see [GoogleAuthService]). Only the employee-access and
+/// backup Edge Functions read the sheet server-side, on the owner's behalf.
+/// Writes normally arrive via the local
+/// mutation queue (`SyncWorker`), so they must be safe to retry: records are
+/// matched by ID, and new rows use the append API.
+///
+/// Which spreadsheet belongs to an account is stored in Supabase
+/// (`storage_bindings`) in Supabase mode, so every device opens the same one.
+/// In legacy mode it is remembered per device only.
 library;
-
-///
-/// IMPORTANT DISCLAIMER:
-/// This service directly calls Google Sheets API from the client.
-/// One Google user â†’ one Google Sheet per device (enforced locally via SharedPreferences).
-/// On app reinstall, a new sheet may be created.
-/// No global uniqueness enforcement is possible without a backend.
-///
-/// This app:
-/// - Is client-only
-/// - Does not guarantee uniqueness across devices
-/// - Is not suitable for high-security financial data
-/// - Is designed for internal / prototype usage
 
 import 'dart:convert';
 import 'package:flutter/foundation.dart';

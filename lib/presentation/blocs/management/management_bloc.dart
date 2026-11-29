@@ -38,15 +38,12 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
     on<DeleteTenant>(_onDeleteTenant);
     on<CheckoutTenant>(_onCheckoutTenant);
 
-    on<LoadPayments>(_onLoadPayments);
     on<AddPayment>(_onAddPayment);
-    on<DeletePayment>(_onDeletePayment);
 
     on<AddExpense>(_onAddExpense);
     on<DeleteExpense>(_onDeleteExpense);
 
     on<LoadTenantBalance>(_onLoadTenantBalance);
-    on<TriggerManualSync>(_onTriggerManualSync);
   }
 
   Future<void> _onCheckoutTenant(
@@ -117,8 +114,13 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
           beds: data['beds'] as List<BedModel>,
           expenses: data['expenses'] as List<ExpenseModel>,
           bookings: data['bookings'] as List<BookingModel>? ?? const [],
-          isLoading:
-              false, // Serve instantly, don't keep loading state if we have local data
+          // Saved data shows instantly. Only a device that has never
+          // downloaded this workspace waits for the first download.
+          isLoading: data['downloaded'] != true &&
+              data['source'] != 'sync_finished' &&
+              (data['rooms'] as List).isEmpty &&
+              (data['buildings'] as List).isEmpty &&
+              (data['tenants'] as List).isEmpty,
         );
       },
       onError: (error, stackTrace) {
@@ -369,20 +371,6 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
 
   // --- Payments ---
 
-  Future<void> _onLoadPayments(
-    LoadPayments event,
-    Emitter<ManagementState> emit,
-  ) async {
-    emit(_currentState.copyWith(isLoading: true));
-    try {
-      await _repository.triggerSync();
-      final payments = await _repository.getPayments();
-      emit(_currentState.copyWith(payments: payments, isLoading: false));
-    } catch (e) {
-      emit(_currentState.copyWith(error: e.toString(), isLoading: false));
-    }
-  }
-
   Future<void> _onAddPayment(
     AddPayment event,
     Emitter<ManagementState> emit,
@@ -390,18 +378,6 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
     emit(_currentState.copyWith(isLoading: true));
     try {
       await _repository.addPayment(event.payment);
-    } catch (e) {
-      emit(_currentState.copyWith(error: e.toString(), isLoading: false));
-    }
-  }
-
-  Future<void> _onDeletePayment(
-    DeletePayment event,
-    Emitter<ManagementState> emit,
-  ) async {
-    emit(_currentState.copyWith(isLoading: true));
-    try {
-      await _repository.deletePayment(event.paymentId);
     } catch (e) {
       emit(_currentState.copyWith(error: e.toString(), isLoading: false));
     }
@@ -441,19 +417,6 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
     try {
       final balance = await _repository.getTenantRentBalance(event.tenantId);
       emit(_currentState.copyWith(tenantBalance: balance, isLoading: false));
-    } catch (e) {
-      emit(_currentState.copyWith(error: e.toString(), isLoading: false));
-    }
-  }
-
-  Future<void> _onTriggerManualSync(
-    TriggerManualSync event,
-    Emitter<ManagementState> emit,
-  ) async {
-    emit(_currentState.copyWith(isLoading: true));
-    try {
-      await _repository.triggerSync();
-      emit(_currentState.copyWith(isLoading: false));
     } catch (e) {
       emit(_currentState.copyWith(error: e.toString(), isLoading: false));
     }

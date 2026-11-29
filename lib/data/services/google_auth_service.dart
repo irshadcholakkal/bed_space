@@ -1,15 +1,13 @@
-/// Google Sign-In Authentication Service
+/// Google sign-in and Google API access for the signed-in account.
 ///
-/// IMPORTANT DISCLAIMER:
-/// This service provides client-only authentication.
-/// No backend validation is performed.
-/// Suitable for internal/personal use only.
-///
-/// This app:
-/// - Is client-only
-/// - Does not guarantee uniqueness across devices
-/// - Is not suitable for high-security financial data
-/// - Is designed for internal / prototype usage
+/// Two modes, chosen at build time by [SaasService.configured]:
+/// - **Supabase (default for the PWA):** Supabase owns the account session and
+///   Google OAuth. Google's refresh token is handed to the
+///   `refresh-google-session` Edge Function, which keeps it encrypted
+///   server-side; this device only receives short-lived access tokens, each
+///   validated against Google (account email and Sheets/Drive scopes).
+/// - **Legacy (no Supabase configured):** the `google_sign_in` plugin signs in
+///   directly on the device; there is no server and no shared account.
 library;
 
 import 'package:google_sign_in/google_sign_in.dart';
@@ -328,16 +326,6 @@ class GoogleAuthService {
   /// Get current user account
   Future<GoogleSignInAccount?> getCurrentUser() async {
     return _googleSignIn.currentUser;
-  }
-
-  /// Get current access token
-  Future<String?> getAccessToken() async {
-    if (SaasService.configured) return signInSilently();
-    final GoogleSignInAccount? account = _googleSignIn.currentUser;
-    if (account == null) return null;
-
-    final GoogleSignInAuthentication auth = await account.authentication;
-    return auth.accessToken;
   }
 
   /// Get current user email

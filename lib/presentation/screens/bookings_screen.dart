@@ -6,6 +6,7 @@ import '../../data/models/booking_model.dart';
 import '../../data/repositories/management_repository.dart';
 import '../blocs/management/management_bloc.dart';
 import '../widgets/booking_dialog.dart';
+import '../widgets/page_status.dart';
 
 class BookingsScreen extends StatefulWidget {
   const BookingsScreen({super.key});
@@ -23,8 +24,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
       await action();
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showErrorSnackBar(context, error);
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -103,9 +103,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
             label: const Text('Book a bed')),
         body: BlocBuilder<ManagementBloc, ManagementState>(
             builder: (context, state) {
-          if (state is! ManagementLoaded) {
-            return const Center(child: CircularProgressIndicator());
-          }
+          if (state is! ManagementLoaded) return const SkeletonList();
           final bookings = state.bookings
               .where((booking) => booking.status == _filter)
               .toList()

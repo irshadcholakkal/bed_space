@@ -27,6 +27,8 @@ import 'data/services/saas_service.dart';
 import 'presentation/screens/saas_gate.dart';
 import 'presentation/routing/app_router.dart';
 import 'presentation/routing/app_routes.dart';
+import 'presentation/widgets/page_status.dart';
+import 'presentation/widgets/sync_status_bar.dart';
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
@@ -139,8 +141,7 @@ class AuthWrapper extends StatelessWidget {
           // User is authenticated with sheet
           return _buildAuthenticatedApp(context, authState);
         } else if (authState is AuthInitial || authState is AuthLoading) {
-          return const Scaffold(
-              body: Center(child: CircularProgressIndicator()));
+          return const SkeletonPage();
         } else {
           // Not authenticated or no sheet
           return const LoginScreen();
@@ -188,7 +189,13 @@ class AuthWrapper extends StatelessWidget {
                     ..add(const LoadAllManagementData()),
                 ),
               ],
-              child: child ?? const HomeScreen(),
+              child: ManagementErrorListener(
+                  child: Column(children: [
+                SyncStatusBar(
+                    status: repository.syncStatus,
+                    onRetry: repository.syncWithSheets),
+                Expanded(child: child ?? const HomeScreen()),
+              ])),
             );
           },
         ),

@@ -19,6 +19,7 @@ import '../screens/financials_screen.dart';
 import '../screens/tenant_payments_screen.dart';
 import '../screens/room_occupancy_screen.dart';
 import '../screens/settings_screen.dart';
+import '../widgets/page_status.dart';
 import '../screens/buildings_management_screen.dart';
 import '../screens/rooms_management_screen.dart';
 import '../screens/tenants_management_screen.dart';
@@ -226,8 +227,7 @@ class RoomExpensesRoute extends StatelessWidget {
       BlocBuilder<ManagementBloc, ManagementState>(
         builder: (context, state) {
           if (state is! ManagementLoaded || state.isLoading) {
-            return const Scaffold(
-                body: Center(child: CircularProgressIndicator()));
+            return const SkeletonPage(body: SkeletonDashboard());
           }
           final rooms = state.rooms.where((room) => room.roomId == roomId);
           if (rooms.isEmpty) return const RouteNotFound();
@@ -244,7 +244,7 @@ class ConnectedRoute extends StatelessWidget {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (context.mounted) context.go('/dashboard');
     });
-    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return const SkeletonPage(body: SkeletonDashboard());
   }
 }
 
@@ -261,8 +261,7 @@ class _MembershipRouteState extends State<MembershipRoute> {
       future: _access,
       builder: (_, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Scaffold(
-              body: Center(child: CircularProgressIndicator()));
+          return const SkeletonPage(body: SkeletonDetail());
         }
         return BillingScreen(
             access: snapshot.data,

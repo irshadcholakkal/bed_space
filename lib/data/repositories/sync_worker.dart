@@ -52,7 +52,10 @@ class SyncWorker {
       var parked = false;
       while (true) {
         final queue = await localService.getMutationQueue();
-        if (queue.isEmpty) return !parked;
+        if (queue.isEmpty) {
+          lastError = null;
+          return !parked;
+        }
 
         for (final item in queue) {
           try {
@@ -60,6 +63,7 @@ class SyncWorker {
             await localService.removeFromQueue(item['id']);
           } catch (e) {
             developer.log('Mutation processing failed: $e');
+            lastError = e;
             // Offline, expired Google access or quota: every change would fail
             // the same way, so wait without counting it against this change.
             if (isTransientSyncError(e)) return false;
@@ -82,7 +86,11 @@ class SyncWorker {
     }
   }
 
-  @visibleForTesting
+  /// Why the most recent change could not be sent, for the sync status bar.
+  /// Cleared when the queue drains.
+  static Object? lastError;
+
+  /// Whether the device reports no network. Replaceable in tests.
   static Future<bool> Function() isOffline = () async =>
       (await Connectivity().checkConnectivity())
           .contains(ConnectivityResult.none);

@@ -15,27 +15,6 @@ class SheetBloc extends Bloc<SheetEvent, SheetState> {
   })  : _sheetRepository = sheetRepository,
         super(SheetInitial()) {
     on<SheetCreateRequested>(_onSheetCreateRequested);
-    on<SheetLinkRequested>(_onSheetLinkRequested);
-    on<SheetResetRequested>(_onSheetResetRequested);
-    on<SheetSyncRequested>(_onSheetSyncRequested);
-  }
-
-  Future<void> _onSheetLinkRequested(
-    SheetLinkRequested event,
-    Emitter<SheetState> emit,
-  ) async {
-    emit(SheetLoading());
-    try {
-      // Validate that it's not empty
-      if (event.sheetId.trim().isEmpty) {
-        throw Exception('Sheet ID cannot be empty');
-      }
-
-      await _sheetRepository.saveSheetId(event.sheetId.trim(), event.userEmail);
-      emit(SheetCreated(sheetId: event.sheetId.trim()));
-    } catch (e) {
-      emit(SheetError(e.toString()));
-    }
   }
 
   Future<void> _onSheetCreateRequested(
@@ -81,33 +60,6 @@ class SheetBloc extends Bloc<SheetEvent, SheetState> {
           .timeout(const Duration(seconds: 20));
 
       emit(SheetCreated(sheetId: sheetId));
-    } catch (e) {
-      emit(SheetError(e.toString()));
-    }
-  }
-
-  Future<void> _onSheetResetRequested(
-    SheetResetRequested event,
-    Emitter<SheetState> emit,
-  ) async {
-    emit(SheetLoading());
-    try {
-      await _sheetRepository.clearSheetId();
-      emit(SheetReset());
-    } catch (e) {
-      emit(SheetError(e.toString()));
-    }
-  }
-
-  Future<void> _onSheetSyncRequested(
-    SheetSyncRequested event,
-    Emitter<SheetState> emit,
-  ) async {
-    emit(SheetLoading());
-    try {
-      // In a real app, you might want to verify the sheet exists
-      // For now, we'll just emit success
-      emit(SheetSynced());
     } catch (e) {
       emit(SheetError(e.toString()));
     }

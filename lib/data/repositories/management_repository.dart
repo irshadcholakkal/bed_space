@@ -15,7 +15,51 @@ import 'package:uuid/uuid.dart';
 import 'dart:convert';
 import 'sync_worker.dart';
 
+enum SyncPhase { idle, syncing, offline, failed }
+
+/// What background sync is doing, for the status bar shown on every page.
+@immutable
+class SyncStatus {
+  final SyncPhase phase;
+
+  /// Changes saved on this device that Google Sheets has not accepted yet.
+  final int pending;
+
+  /// Changes Sheets kept rejecting, set aside so others could sync.
+  final int setAside;
+  final Object? error;
+  final DateTime? lastSyncedAt;
+  const SyncStatus(
+      {this.phase = SyncPhase.idle,
+      this.pending = 0,
+      this.setAside = 0,
+      this.error,
+      this.lastSyncedAt});
+}
+
 class ManagementRepository {
+  /// Live sync state; listen to show progress, offline and failures.
+  final syncStatus = ValueNotifier<SyncStatus>(const SyncStatus());
+
+  bool _disposed = false;
+
+  Future<void> _publishStatus(SyncPhase phase, {Object? error}) async {
+    try {
+      final pending = (await _localService.getMutationQueue()).length;
+      final setAside = (await _localService.getFailedMutations()).length;
+      final last = await _localService.lastDownloadAt();
+      if (_disposed) return;
+      syncStatus.value = SyncStatus(
+          phase: phase,
+          pending: pending,
+          setAside: setAside,
+          error: error,
+          lastSyncedAt: last);
+    } catch (_) {
+      // Status is informational; never let it break syncing.
+    }
+  }
+
   final GoogleSheetsService _sheetsService;
   final LocalDatabaseService _localService;
 
@@ -27,17 +71,20 @@ class ManagementRepository {
   ManagementRepository({
     required GoogleSheetsService sheetsService,
     LocalDatabaseService? localService,
+    @visibleForTesting Stream<List<ConnectivityResult>>? connectivityChanges,
+    @visibleForTesting Duration syncInterval = const Duration(seconds: 30),
   })  : _sheetsService = sheetsService,
         _localService = localService ?? LocalDatabaseService() {
-    _initConnectivityListener();
+    _initConnectivityListener(
+        connectivityChanges ?? Connectivity().onConnectivityChanged);
     unawaited(syncWithSheets());
-    _syncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    _syncTimer = Timer.periodic(syncInterval, (_) {
       unawaited(syncWithSheets());
     });
   }
 
-  void _initConnectivityListener() {
-    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
+  void _initConnectivityListener(Stream<List<ConnectivityResult>> changes) {
+    _connectivitySubscription = changes.listen((
       results,
     ) {
       final hasConnection = results.any(
@@ -53,6 +100,8 @@ class ManagementRepository {
     _syncTimer?.cancel();
     _connectivitySubscription?.cancel();
     _dataChangeController.close();
+    _disposed = true;
+    syncStatus.dispose();
   }
 
   // --- Real-time Data Stream ---
@@ -73,21 +122,16 @@ class ManagementRepository {
 
     controller = StreamController<Map<String, dynamic>>(
       onListen: () {
-        var ready = !kIsWeb;
-        subscription = _dataChangeController.stream.listen((_) {
-          if (ready) publish('local_update');
-        }, onDone: controller.close);
-        if (kIsWeb) {
-          unawaited(syncWithSheets().then((_) {
-            ready = true;
-            if (!controller.isClosed && controller.hasListener) {
-              publish('local_initial');
-            }
-          }));
-        } else {
-          publish('local_initial');
-          unawaited(syncWithSheets());
-        }
+        subscription = _dataChangeController.stream
+            .listen((_) => publish('local_update'), onDone: controller.close);
+        // Offline first on every platform: show what this device already has
+        // immediately, then refresh from Google Sheets in the background.
+        publish('local_initial');
+        unawaited(syncWithSheets().whenComplete(() {
+          // Lets a device that had nothing saved stop showing first-load
+          // progress even when that first download failed.
+          if (!controller.isClosed) publish('sync_finished');
+        }));
       },
       onCancel: () => subscription?.cancel(),
     );
@@ -116,6 +160,9 @@ class ManagementRepository {
           .toList(),
       'expenses': results[5] as List<ExpenseModel>,
       'bookings': results[6] as List<BookingModel>,
+      // False until this device has downloaded the workspace once, so an
+      // empty local copy is not mistaken for an empty workspace.
+      'downloaded': await _localService.hasDownloadedWorkspace(),
     };
   }
 
@@ -145,7 +192,20 @@ class ManagementRepository {
   }
 
   Future<void> triggerSync() {
-    return _refresh ??= _sync().whenComplete(() => _refresh = null);
+    return _refresh ??= _syncWithStatus().whenComplete(() => _refresh = null);
+  }
+
+  Future<void> _syncWithStatus() async {
+    await _publishStatus(SyncPhase.syncing);
+    try {
+      await _sync();
+      await _publishStatus(SyncPhase.idle);
+    } catch (error) {
+      final offline = await SyncWorker.isOffline().catchError((_) => false);
+      await _publishStatus(offline ? SyncPhase.offline : SyncPhase.failed,
+          error: offline ? null : (SyncWorker.lastError ?? error));
+      rethrow;
+    }
   }
 
   Future<bool> restoreWorkspace(Future<void> Function() replace) async {
@@ -159,7 +219,8 @@ class ManagementRepository {
     var restored = false;
     _refresh = _processQueue().then((synced) async {
       if (!synced) {
-        throw StateError('Sync pending changes before restoring workspace data.');
+        throw StateError(
+            'Sync pending changes before restoring workspace data.');
       }
       await replace();
       restored = true;
@@ -207,11 +268,39 @@ class ManagementRepository {
       'retry_count': 0,
     };
     await _localService.commitMutation(mutation);
-    await _processQueue();
+    _pushInBackground();
   }
 
-  Future<bool> _processQueue() => SyncWorker().processQueue(
-      sheetsService: _sheetsService, localService: _localService);
+  Future<bool> _processQueue() => SyncWorker()
+      .processQueue(sheetsService: _sheetsService, localService: _localService);
+
+  Future<void> _lastPush = Future.value();
+
+  /// Offline first: a change is committed locally and shown at once; sending
+  /// it to Google Sheets happens in the background. The queue keeps it until
+  /// Sheets accepts it, and the periodic/connectivity sync retries failures.
+  void _pushInBackground() {
+    _lastPush = () async {
+      await _publishStatus(SyncPhase.syncing);
+      try {
+        final pushed = await _processQueue();
+        if (pushed) {
+          await _publishStatus(SyncPhase.idle);
+        } else {
+          final offline = await SyncWorker.isOffline().catchError((_) => false);
+          await _publishStatus(offline ? SyncPhase.offline : SyncPhase.failed,
+              error: offline ? null : SyncWorker.lastError);
+        }
+      } catch (error) {
+        developer.log('Background push deferred', error: error);
+        await _publishStatus(SyncPhase.failed, error: error);
+      }
+    }();
+  }
+
+  /// Completes when the most recent background push has finished.
+  @visibleForTesting
+  Future<void> get backgroundPush => _lastPush;
 
   // --- Mutation Helpers (OFFLINE FIRST) ---
 
@@ -264,7 +353,7 @@ class ManagementRepository {
 
   Future<void> updateRoom(RoomModel room) async {
     await _localService.updateRoomCapacity(room);
-    await _processQueue();
+    _pushInBackground();
     notifyDataChanged();
   }
 
@@ -279,7 +368,7 @@ class ManagementRepository {
 
   Future<void> addBooking(BookingModel booking) async {
     await _localService.createBooking(booking);
-    await _processQueue();
+    _pushInBackground();
     notifyDataChanged();
   }
 
@@ -287,13 +376,13 @@ class ManagementRepository {
 
   Future<void> checkInBooking(String id) async {
     await _localService.checkInBooking(id);
-    await _processQueue();
+    _pushInBackground();
     notifyDataChanged();
   }
 
   Future<void> cancelBooking(String id, {double refund = 0}) async {
     await _localService.cancelBooking(id, refund);
-    await _processQueue();
+    _pushInBackground();
     notifyDataChanged();
   }
 

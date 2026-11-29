@@ -125,9 +125,6 @@ class CheckoutTenant extends ManagementEvent {
 }
 
 // Payments
-class LoadPayments extends ManagementEvent {
-  const LoadPayments();
-}
 
 class AddPayment extends ManagementEvent {
   final PaymentModel payment;
@@ -136,15 +133,6 @@ class AddPayment extends ManagementEvent {
 
   @override
   List<Object> get props => [payment];
-}
-
-class DeletePayment extends ManagementEvent {
-  final String paymentId;
-
-  const DeletePayment(this.paymentId);
-
-  @override
-  List<Object> get props => [paymentId];
 }
 
 // Expenses
@@ -177,6 +165,3 @@ class LoadTenantBalance extends ManagementEvent {
 }
 
 // Sync
-class TriggerManualSync extends ManagementEvent {
-  const TriggerManualSync();
-}

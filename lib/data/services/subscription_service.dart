@@ -50,6 +50,31 @@ class AccountAccess {
 }
 
 class SubscriptionService {
+  /// The last membership the server confirmed on this device, if it still
+  /// grants access by the device clock. Lets the workspace open instantly
+  /// while [access] re-checks with the server in the background.
+  static Future<AccountAccess?> cachedAccess() async {
+    try {
+      final user = SaasService.userId;
+      if (user == null) return null;
+      final prefs = await SharedPreferences.getInstance();
+      final cached = prefs.getString('bedspace_offline_access_$user');
+      if (cached == null) return null;
+      final json = jsonDecode(cached) as Map<String, dynamic>;
+      final access = AccountAccess.fromJson({
+        ...json,
+        'server_now': DateTime.now().toUtc().toIso8601String(),
+      });
+      return access.allowed &&
+              !access.suspended &&
+              access.accessUntil.isAfter(DateTime.now().toUtc())
+          ? access
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<AccountAccess> access() async {
     try {
       if (SaasService.client.auth.currentSession == null) {
