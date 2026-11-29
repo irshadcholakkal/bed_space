@@ -304,19 +304,15 @@ class _PropertyPortfolioScreenState extends State<PropertyPortfolioScreen> {
                                                 child: const Text(
                                                     'Add or view expenses')),
                                           const PopupMenuItem(
-                                              value: '/financials/tenants',
+                                              value: '/financials',
                                               child: Text('Tenant payments')),
-                                          const PopupMenuItem(
-                                              value: '/rooms/occupancy',
-                                              child:
-                                                  Text('Beds & availability')),
                                           PopupMenuItem(
                                               value: building == null
                                                   ? '/buildings'
-                                                  : '/rooms/manage',
+                                                  : '/rooms',
                                               child: Text(building == null
                                                   ? 'Manage buildings'
-                                                  : 'Manage rooms')),
+                                                  : 'All rooms')),
                                         ],
                                       ),
                                     ]),

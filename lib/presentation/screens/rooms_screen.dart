@@ -7,11 +7,11 @@ import '../../data/models/bed_model.dart';
 import '../../data/models/room_model.dart';
 import '../blocs/management/management_bloc.dart';
 import 'property_portfolio_screen.dart';
-import 'room_occupancy_screen.dart';
+import '../widgets/room_detail_sheet.dart';
 import '../blocs/room/room_bloc.dart';
 import '../theme/app_theme.dart';
 import 'buildings_management_screen.dart';
-import 'rooms_management_screen.dart';
+import '../widgets/add_room_dialog.dart';
 import 'tenants_management_screen.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
@@ -37,7 +37,11 @@ class RoomsScreen extends StatefulWidget {
   final String? buildingId;
   final String? roomId;
   final String? period;
-  const RoomsScreen({super.key, this.buildingId, this.roomId, this.period});
+
+  /// Opens with this filter chip selected, e.g. "available".
+  final String? filter;
+  const RoomsScreen(
+      {super.key, this.buildingId, this.roomId, this.period, this.filter});
   @override
   State<RoomsScreen> createState() => _RoomsScreenState();
 }
@@ -48,7 +52,10 @@ class _RoomsScreenState extends State<RoomsScreen> {
   static const _line = Color(0xFFEBEBEB);
   static const _booked = Color(0xFFB7791F);
   final _search = TextEditingController();
-  _RoomFilter _filter = _RoomFilter.all;
+  late _RoomFilter _filter = _RoomFilter.values
+          .where((value) => value.name == widget.filter)
+          .firstOrNull ??
+      _RoomFilter.all;
   final _expandedRooms = <String>{};
 
   Widget _statusPill(String label, Color color) => Container(
@@ -107,7 +114,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
     final (status, statusColor) = !isAvailable
         ? ('Unavailable', AppTheme.errorColor)
         : roomBeds.isEmpty
-            ? (room.isWholeUnit ? 'No unit' : 'No beds', _muted)
+            ? (
+                room.isFlat
+                    ? 'Empty'
+                    : room.isWholeUnit
+                        ? 'No unit'
+                        : 'No beds',
+                _muted
+              )
             : available > 0
                 ? ('Available', AppTheme.secondaryColor)
                 : booked > 0
@@ -132,13 +146,17 @@ class _RoomsScreenState extends State<RoomsScreen> {
         child:
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           InkWell(
-            onTap: () => showRoomDetailBottomSheet(
-                context,
-                RoomWithStats(
-                    room: room,
-                    vacantLowerBeds: lower,
-                    vacantUpperBeds:
-                        available > lower ? available - lower : 0)),
+            onTap: () => room.isFlat
+                ? setState(() => expanded
+                    ? _expandedRooms.remove(room.roomId)
+                    : _expandedRooms.add(room.roomId!))
+                : showRoomDetailBottomSheet(
+                    context,
+                    RoomWithStats(
+                        room: room,
+                        vacantLowerBeds: lower,
+                        vacantUpperBeds:
+                            available > lower ? available - lower : 0)),
             child: Padding(
                 padding: EdgeInsets.fromLTRB(16, nested ? 10 : 14, 4, 14),
                 child: Column(
@@ -146,9 +164,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     children: [
                       Row(children: [
                         Icon(
-                            room.isSubroom
-                                ? CupertinoIcons.arrow_turn_down_right
-                                : Icons.meeting_room_outlined,
+                            room.isFlat
+                                ? CupertinoIcons.house
+                                : room.isSubroom
+                                    ? CupertinoIcons.arrow_turn_down_right
+                                    : Icons.meeting_room_outlined,
                             size: 20,
                             color: _muted),
                         const SizedBox(width: 10),
@@ -161,7 +181,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                     fontWeight: FontWeight.w600,
                                     color: _ink))),
                         const SizedBox(width: 8),
-                        _statusPill(status, statusColor),
+                        Flexible(child: _statusPill(status, statusColor)),
                         PopupMenuButton<String>(
                             tooltip: 'Room options',
                             icon: const Icon(CupertinoIcons.ellipsis_vertical,
@@ -169,6 +189,10 @@ class _RoomsScreenState extends State<RoomsScreen> {
                             onSelected: (action) {
                               if (action == 'edit') {
                                 showRoomEditSheet(context, room);
+                                return;
+                              }
+                              if (action == 'subroom') {
+                                showAddRoomDialog(context, parentRoom: room);
                                 return;
                               }
                               context
@@ -179,12 +203,20 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                   'period': widget.period!
                               }).toString());
                             },
-                            itemBuilder: (_) => const [
-                                  PopupMenuItem(
+                            itemBuilder: (_) => [
+                                  const PopupMenuItem(
                                       value: 'details', child: Text('Details')),
                                   PopupMenuItem(
                                       value: 'edit',
-                                      child: Text('Edit room, beds & rent'))
+                                      child: Text(room.isFlat
+                                          ? 'Edit flat'
+                                          : 'Edit room, beds & rent')),
+                                  if (!room.isSubroom)
+                                    PopupMenuItem(
+                                        value: 'subroom',
+                                        child: Text(room.isFlat
+                                            ? 'Add room to flat'
+                                            : 'Add subroom')),
                                 ]),
                       ]),
                       Padding(
@@ -199,7 +231,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
                               ],
                               const SizedBox(height: 10),
                               Text(
-                                  '$available / ${roomBeds.length} ${room.rentalUnitLabel}s available',
+                                  room.isFlat
+                                      ? '$available / ${roomBeds.length} beds and units available'
+                                      : '$available / ${roomBeds.length} ${room.rentalUnitLabel}s available',
                                   style: TextStyle(
                                       color: available > 0
                                           ? AppTheme.secondaryColor
@@ -235,7 +269,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
                       }),
                   child: Row(children: [
                     Text(
-                        '${children.length} ${children.length == 1 ? 'subroom' : 'subrooms'}',
+                        room.isFlat
+                            ? '${children.length} ${children.length == 1 ? 'space' : 'spaces'} inside'
+                            : '${children.length} ${children.length == 1 ? 'subroom' : 'subrooms'}',
                         style: const TextStyle(
                             fontSize: 13, fontWeight: FontWeight.w500)),
                     const Spacer(),
@@ -289,7 +325,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
     super.dispose();
   }
 
-  void _addRoom() => RoomsManagementScreen.showAddRoomDialog(context);
+  void _addRoom() => showAddRoomDialog(context);
 
   @override
   Widget build(BuildContext context) {
@@ -307,24 +343,19 @@ class _RoomsScreenState extends State<RoomsScreen> {
                 backgroundColor: const Color(0xFFF7F7F7),
                 title: const Text('Rooms'),
                 actions: [
-                  IconButton(
-                      tooltip: 'Available rooms',
-                      onPressed: () => context.push('/rooms/available'),
-                      icon: const Icon(CupertinoIcons.bed_double)),
                   PopupMenuButton<String>(
                     tooltip: 'Add building, room or tenant',
                     icon: const Icon(CupertinoIcons.ellipsis_vertical),
                     onSelected: (action) {
                       switch (action) {
-                        case 'occupancy':
-                          context.push('/rooms/occupancy');
-                        case 'manage':
-                          context.push('/rooms/manage');
                         case 'bookings':
                           context.push('/bookings');
                         case 'building':
                           BuildingsManagementScreen.showAddBuildingDialog(
                               context);
+                        case 'flat':
+                          showAddRoomDialog(context,
+                              initialType: RoomType.flat);
                         case 'room':
                           _addRoom();
                         case 'tenant':
@@ -333,15 +364,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     },
                     itemBuilder: (_) => const [
                       PopupMenuItem(
-                          value: 'occupancy',
-                          child: Text('Beds & availability')),
-                      PopupMenuItem(
-                          value: 'manage', child: Text('Manage rooms')),
-                      PopupMenuItem(
                           value: 'bookings', child: Text('Bed bookings')),
                       PopupMenuDivider(),
                       PopupMenuItem(
                           value: 'building', child: Text('Add building')),
+                      PopupMenuItem(value: 'flat', child: Text('Add flat')),
                       PopupMenuItem(value: 'room', child: Text('Add room')),
                       PopupMenuItem(value: 'tenant', child: Text('Add tenant')),
                     ],
@@ -374,14 +401,21 @@ class _RoomsScreenState extends State<RoomsScreen> {
               for (final bed in state.beds) {
                 bedsByRoom.putIfAbsent(bed.roomId, () => []).add(bed);
               }
-              List<BedModel> beds(RoomModel room) =>
+              List<BedModel> ownBeds(RoomModel room) =>
                   bedsByRoom[room.roomId] ?? [];
-              int vacant(RoomModel room) => beds(room)
-                  .where((bed) =>
-                      bed.status == BedStatus.vacant &&
-                      !reservedBedIds.contains(bed.bedId) &&
-                      !occupiedBedIds.contains(bed.bedId))
-                  .length;
+              List<BedModel> beds(RoomModel room) => !room.isFlat
+                  ? ownBeds(room)
+                  : [
+                      for (final child in state.rooms)
+                        if (child.parentRoomId == room.roomId &&
+                            child.isAvailable(state.rooms))
+                          ...ownBeds(child)
+                    ];
+              bool free(BedModel bed) =>
+                  bed.status == BedStatus.vacant &&
+                  !reservedBedIds.contains(bed.bedId) &&
+                  !occupiedBedIds.contains(bed.bedId);
+              int vacant(RoomModel room) => beds(room).where(free).length;
               bool matches(RoomModel room, _RoomFilter filter) =>
                   switch (filter) {
                     _RoomFilter.all => true,
@@ -435,8 +469,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
               };
               final usable =
                   state.rooms.where((room) => room.isAvailable(state.rooms));
-              final vacantBeds =
-                  usable.fold<int>(0, (sum, room) => sum + vacant(room));
+              final vacantBeds = usable.fold<int>(
+                  0, (sum, room) => sum + ownBeds(room).where(free).length);
               final occupiedBeds = state.beds
                   .where((bed) => bed.status == BedStatus.occupied)
                   .length;
@@ -577,10 +611,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                                   fontSize: 15,
                                                   fontWeight: FontWeight.w700,
                                                   color: _ink))),
-                                      Text(
-                                          '${group.value.length} ${group.value.length == 1 ? 'space' : 'spaces'} · ${group.value.fold<int>(0, (sum, room) => sum + (room.isAvailable(state.rooms) ? vacant(room) : 0))} vacant',
-                                          style: const TextStyle(
-                                              color: _muted, fontSize: 12)),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                          child: Text(
+                                              '${group.value.length} ${group.value.length == 1 ? 'space' : 'spaces'} · ${group.value.fold<int>(0, (sum, room) => sum + (room.isAvailable(state.rooms) ? vacant(room) : 0))} vacant',
+                                              textAlign: TextAlign.end,
+                                              style: const TextStyle(
+                                                  color: _muted,
+                                                  fontSize: 12))),
                                     ]),
                                   ),
                                   Wrap(spacing: 12, runSpacing: 12, children: [

@@ -95,8 +95,9 @@ class _RoomEditorState extends State<_RoomEditor> {
       _error = null;
     });
     try {
+      final flat = _type == RoomType.flat;
       final whole = _type != RoomType.bedspace;
-      final lower = whole ? 1 : int.parse(_lower.text);
+      final lower = flat ? 0 : (whole ? 1 : int.parse(_lower.text));
       final upper = whole ? 0 : int.parse(_upper.text);
       final room = widget.room;
       final updated = RoomModel(
@@ -110,7 +111,7 @@ class _RoomEditorState extends State<_RoomEditor> {
           totalCapacity: lower + upper,
           lowerBedsCount: lower,
           upperBedsCount: upper,
-          lowerBedRent: double.parse(_rent.text),
+          lowerBedRent: flat ? 0 : double.parse(_rent.text),
           upperBedRent: whole ? 0 : double.parse(_upperRent.text),
           utilityCostMonthly: room.utilityCostMonthly,
           monthlyRent: double.parse(_landlordRent.text));
@@ -131,6 +132,7 @@ class _RoomEditorState extends State<_RoomEditor> {
 
   @override
   Widget build(BuildContext context) {
+    final flat = _type == RoomType.flat;
     final whole = _type != RoomType.bedspace;
     final hasChildren =
         widget.rooms.any((room) => room.parentRoomId == widget.room.roomId);
@@ -165,7 +167,8 @@ class _RoomEditorState extends State<_RoomEditor> {
                       decoration:
                           const InputDecoration(labelText: 'Rental type'),
                       items: [
-                        for (final type in RoomType.values)
+                        for (final type in RoomType.values.where((type) =>
+                            (type == RoomType.flat) == widget.room.isFlat))
                           DropdownMenuItem(value: type, child: Text(type.label))
                       ],
                       onChanged: _saving
@@ -176,35 +179,44 @@ class _RoomEditorState extends State<_RoomEditor> {
                     TextFormField(
                         controller: _name,
                         enabled: !_saving,
-                        decoration: const InputDecoration(
-                            labelText: 'Room / unit name'),
+                        decoration: InputDecoration(
+                            labelText: flat
+                                ? 'Flat number / name'
+                                : 'Room / unit name'),
                         validator: (value) => (value?.trim().isEmpty ?? true)
                             ? 'Enter a name'
                             : null),
                     const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                        initialValue: _parent ?? '',
-                        isExpanded: true,
-                        isDense: false,
-                        itemHeight: null,
-                        decoration: const InputDecoration(
-                            labelText: 'Inside room (optional)'),
-                        items: [
-                          const DropdownMenuItem(
-                              value: '', child: Text('Main room')),
-                          for (final room in widget.rooms.where((room) =>
-                              !room.isSubroom &&
-                              room.roomId != widget.room.roomId &&
-                              room.buildingId == widget.room.buildingId))
-                            DropdownMenuItem(
-                                value: room.roomId,
-                                child: Text(room.displayName(widget.rooms)))
-                        ],
-                        onChanged: _saving || hasChildren
-                            ? null
-                            : (value) => setState(
-                                () => _parent = value == '' ? null : value)),
-                    if (!whole) ...[
+                    if (!flat)
+                      DropdownButtonFormField<String>(
+                          initialValue: _parent ?? '',
+                          isExpanded: true,
+                          isDense: false,
+                          itemHeight: null,
+                          decoration: const InputDecoration(
+                              labelText: 'Inside flat or room (optional)'),
+                          items: [
+                            const DropdownMenuItem(
+                                value: '',
+                                child: Text('Directly in the building')),
+                            for (final room in widget.rooms.where((room) =>
+                                !room.isSubroom &&
+                                room.roomId != widget.room.roomId &&
+                                room.buildingId == widget.room.buildingId))
+                              DropdownMenuItem(
+                                  value: room.roomId,
+                                  child: Text(room.displayName(widget.rooms)))
+                          ],
+                          onChanged: _saving || hasChildren
+                              ? null
+                              : (value) => setState(
+                                  () => _parent = value == '' ? null : value)),
+                    if (flat)
+                      const Padding(
+                          padding: EdgeInsets.only(top: 16),
+                          child: Text(
+                              'A flat holds rooms, partitions, studios and bedspaces. Their beds and rents are set on each one.'))
+                    else if (!whole) ...[
                       _number(_lower, 'Lower beds', count: true),
                       _number(_upper, 'Upper beds', count: true),
                       const SizedBox(height: 12),
@@ -215,8 +227,9 @@ class _RoomEditorState extends State<_RoomEditor> {
                           padding: EdgeInsets.only(top: 16),
                           child: Text(
                               'Rented as one complete unit with one rent amount.')),
-                    _number(
-                        _rent, whole ? 'Monthly unit rent' : 'Lower bed rent'),
+                    if (!flat)
+                      _number(_rent,
+                          whole ? 'Monthly unit rent' : 'Lower bed rent'),
                     if (!whole) _number(_upperRent, 'Upper bed rent'),
                     _number(_landlordRent, 'Monthly rent paid to landlord'),
                     SwitchListTile(

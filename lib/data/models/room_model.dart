@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'room_media_model.dart';
 
-enum RoomType { bedspace, partition, studio, wholeRoom }
+/// [flat] is a container: it holds rooms, partitions, studios and
+/// bedspaces, and has no beds or rent of its own.
+enum RoomType { bedspace, partition, studio, wholeRoom, flat }
 
 extension RoomTypeLabel on RoomType {
   String get label => switch (this) {
@@ -9,13 +11,16 @@ extension RoomTypeLabel on RoomType {
         RoomType.partition => 'Partition',
         RoomType.studio => 'Studio',
         RoomType.wholeRoom => 'Whole room',
+        RoomType.flat => 'Flat',
       };
 }
 
 /// Room data model
 class RoomModel {
   final RoomType roomType;
-  bool get isWholeUnit => roomType != RoomType.bedspace;
+  bool get isFlat => roomType == RoomType.flat;
+  bool get isWholeUnit =>
+      roomType != RoomType.bedspace && roomType != RoomType.flat;
   String get rentalUnitLabel => isWholeUnit ? 'unit' : 'bed';
   final bool available;
   final List<RoomMediaModel> media;
@@ -109,17 +114,21 @@ class RoomModel {
               true);
 
   String displayName(Iterable<RoomModel> rooms) {
-    if (!isSubroom) {
-      return '${isWholeUnit ? roomType.label : 'Room'} $roomNumber';
-    }
+    String own(RoomModel room, {RoomModel? parent}) => room.isFlat ||
+            room.isWholeUnit
+        ? '${room.roomType.label} ${room.roomNumber}'
+        // Inside a flat it is simply a room; inside a room, a subroom.
+        : '${room.isSubroom && parent?.isFlat != true ? 'Subroom' : 'Room'} ${room.roomNumber}';
+    if (!isSubroom) return own(this);
     final parent =
         rooms.where((room) => room.roomId == parentRoomId).firstOrNull;
     return parent == null
-        ? '${isWholeUnit ? roomType.label : 'Subroom'} $roomNumber'
-        : '${parent.isWholeUnit ? parent.roomType.label : 'Room'} ${parent.roomNumber} / ${isWholeUnit ? roomType.label : 'Subroom'} $roomNumber';
+        ? own(this)
+        : '${own(parent)} / ${own(this, parent: parent)}';
   }
 
-  /// Only one level of subrooms is supported; each space owns its own beds.
+  /// Only one level of nesting: a flat or main room holds spaces, and each
+  /// space owns its own beds.
   void validateHierarchy(Iterable<RoomModel> rooms) {
     if (lowerBedsCount < 0 ||
         upperBedsCount < 0 ||
@@ -130,6 +139,16 @@ class RoomModel {
         upperBedRent < 0) {
       throw ArgumentError(
           'Capacity must match the bed counts, and rents must be non-negative.');
+    }
+    if (isFlat &&
+        (isSubroom ||
+            totalCapacity != 0 ||
+            lowerBedsCount != 0 ||
+            upperBedsCount != 0 ||
+            lowerBedRent != 0 ||
+            upperBedRent != 0)) {
+      throw ArgumentError(
+          'A flat sits directly in a building and has no beds of its own. Add rooms, partitions or bedspaces inside it.');
     }
     if (isWholeUnit &&
         (totalCapacity != 1 || lowerBedsCount != 1 || upperBedsCount != 0)) {
@@ -143,7 +162,7 @@ class RoomModel {
           parent.roomId == roomId ||
           parent.isSubroom ||
           parent.buildingId != buildingId) {
-        throw ArgumentError('Choose a main room in the same building.');
+        throw ArgumentError('Choose a flat or main room in the same building.');
       }
     }
     final children =

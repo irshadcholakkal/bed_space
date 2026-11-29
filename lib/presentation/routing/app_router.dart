@@ -15,16 +15,12 @@ import '../screens/landing_screen.dart';
 import '../screens/home_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/rooms_screen.dart';
-import '../screens/financials_screen.dart';
 import '../screens/tenant_payments_screen.dart';
-import '../screens/room_occupancy_screen.dart';
 import '../screens/settings_screen.dart';
 import '../widgets/page_status.dart';
 import '../screens/buildings_management_screen.dart';
-import '../screens/rooms_management_screen.dart';
 import '../screens/tenants_management_screen.dart';
 import '../screens/rent_balance_screen.dart';
-import '../screens/vacant_beds_screen.dart';
 import '../screens/room_expenses_screen.dart';
 import '../screens/billing_admin_screen.dart';
 import '../screens/billing_screen.dart';
@@ -126,6 +122,12 @@ GoRouter createAppRouter(Listenable refresh) {
               ))),
       GoRoute(path: '/auth/callback', redirect: (_, state) => '/'),
       GoRoute(path: '/billing/return', redirect: (_, state) => '/billing'),
+      // Old addresses of pages merged into Rooms and Financials.
+      for (final old in ['/rooms/occupancy', '/rooms/manage'])
+        GoRoute(path: old, redirect: (_, __) => '/rooms'),
+      for (final old in ['/rooms/available', '/vacant-beds'])
+        GoRoute(path: old, redirect: (_, __) => '/rooms?filter=available'),
+      GoRoute(path: '/financials/tenants', redirect: (_, __) => '/financials'),
       ShellRoute(
           builder: (_, __, child) => SaasGate(child: HomeScreen(child: child)),
           routes: [
@@ -137,35 +139,21 @@ GoRouter createAppRouter(Listenable refresh) {
                 builder: (_, state) => RoomsScreen(
                     period: state.uri.queryParameters['period'],
                     buildingId: state.uri.queryParameters['building'],
-                    roomId: state.uri.queryParameters['room'])),
-            GoRoute(
-                path: '/rooms/occupancy',
-                builder: (_, __) => const RoomOccupancyScreen()),
-            GoRoute(
-                path: '/financials/tenants',
-                builder: (_, __) => const TenantPaymentsScreen()),
+                    roomId: state.uri.queryParameters['room'],
+                    filter: state.uri.queryParameters['filter'])),
             GoRoute(
                 path: '/financials',
-                builder: (_, __) => const FinancialsScreen()),
+                builder: (_, __) => const TenantPaymentsScreen()),
             GoRoute(
                 path: '/settings', builder: (_, __) => const SettingsScreen()),
             GoRoute(
                 path: '/buildings',
                 builder: (_, __) => const BuildingsManagementScreen()),
             GoRoute(
-                path: '/rooms/manage',
-                builder: (_, __) => const RoomsManagementScreen()),
-            GoRoute(
                 path: '/bookings', builder: (_, __) => const BookingsScreen()),
             GoRoute(
                 path: '/tenants',
                 builder: (_, __) => const TenantsManagementScreen()),
-            GoRoute(
-                path: '/rooms/available',
-                builder: (_, __) => const VacantBedsScreen()),
-            GoRoute(
-                path: '/vacant-beds',
-                builder: (_, __) => const VacantBedsScreen()),
             GoRoute(
                 path: '/connect-google',
                 builder: (_, __) => const ConnectedRoute()),

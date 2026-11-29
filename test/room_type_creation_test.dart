@@ -3,7 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bed_space/data/models/room_model.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
-import 'package:bed_space/presentation/screens/rooms_management_screen.dart';
+import 'package:bed_space/presentation/widgets/add_room_dialog.dart';
 import 'subrooms_test.dart' as fixture;
 
 void main() {
@@ -24,8 +24,7 @@ void main() {
                 builder: (context) => Scaffold(
                     body: TextButton(
                         onPressed: () =>
-                            RoomsManagementScreen.showAddRoomDialog(context,
-                                parentRoom: parent),
+                            showAddRoomDialog(context, parentRoom: parent),
                         child: const Text('Add')))))));
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();

@@ -8,7 +8,7 @@ import 'package:bed_space/data/models/booking_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
 import 'package:bed_space/presentation/blocs/room/room_bloc.dart';
-import 'package:bed_space/presentation/screens/room_occupancy_screen.dart';
+import 'package:bed_space/presentation/widgets/room_detail_sheet.dart';
 
 class _Repository extends Fake implements ManagementRepository {}
 
@@ -99,6 +99,10 @@ void main() {
                           child: const Text('Open')))))));
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
+      expect(find.byTooltip('Book this bed'),
+          kind == 'vacant' ? findsOneWidget : findsNothing);
+      expect(find.byTooltip('Share vacancy'),
+          kind == 'vacant' ? findsOneWidget : findsNothing);
       await tester.tap(find.text('Upper Bed'));
       await tester.pumpAndSettle();
       if (kind == 'vacant') {

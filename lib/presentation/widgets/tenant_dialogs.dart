@@ -63,6 +63,7 @@ void showAddTenantDialog(
                   ? rooms
                       .where(
                         (r) =>
+                            !r.isFlat &&
                             r.buildingId.trim() == selectedBuildingId!.trim() &&
                             r.isAvailable(rooms),
                       )
@@ -506,6 +507,7 @@ void showEditTenantDialog(BuildContext context, TenantModel tenant) async {
                   ? rooms
                       .where(
                         (r) =>
+                            !r.isFlat &&
                             r.buildingId.trim() == selectedBuildingId!.trim(),
                       )
                       .toList()

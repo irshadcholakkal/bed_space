@@ -76,7 +76,7 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
 
         return DashboardLoaded(
           totalBuildings: buildings.length,
-          totalRooms: rooms.length,
+          totalRooms: rooms.where((room) => !room.isFlat).length,
           totalBeds: totalBeds,
           occupiedBeds: occupiedBeds,
           vacantBeds: availableBeds.length,

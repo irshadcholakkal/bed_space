@@ -137,13 +137,16 @@ void main() {
     final updates = <Map<String, dynamic>>[];
     final subscription = repository.getAllDataStream().listen(updates.add);
     addTearDown(subscription.cancel);
-    await pumpEventQueue();
+    // The local read runs real database work; wait for it, not for turns.
+    for (var i = 0; i < 1000 && updates.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     expect(updates.first['downloaded'], isFalse);
     expect(updates.first['buildings'], isEmpty);
 
     sheets.gate.complete();
     // Wait for the real download (database work), not a fixed number of turns.
-    for (var i = 0; i < 300 && updates.last['downloaded'] != true; i++) {
+    for (var i = 0; i < 1000 && updates.last['downloaded'] != true; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     final latest = updates.last;

@@ -7,7 +7,7 @@ import 'package:bed_space/data/models/room_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
 import 'package:bed_space/data/services/google_sheets_service.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
-import 'package:bed_space/presentation/screens/rooms_management_screen.dart';
+import 'package:bed_space/presentation/screens/rooms_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -96,11 +96,13 @@ void main() {
     final bloc = SeededManagementBloc(repository);
     await tester.pumpWidget(MaterialApp(
         home: BlocProvider<ManagementBloc>.value(
-            value: bloc, child: const RoomsManagementScreen())));
-    await tester.tap(find.byTooltip('Add Subroom'));
+            value: bloc, child: const RoomsScreen())));
+    await tester.tap(find.byTooltip('Room options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add subroom'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Inside room (optional)'), findsOneWidget);
+    expect(find.text('Inside flat or room (optional)'), findsOneWidget);
     await tester.enterText(
         find.widgetWithText(TextField, 'Subroom Number / Name'), 'B');
     await tester

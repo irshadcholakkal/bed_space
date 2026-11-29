@@ -87,7 +87,7 @@ class DashboardScreen extends StatelessWidget {
                             icon: CupertinoIcons.rectangle_split_3x1,
                             color: AppTheme.secondaryColor,
                             onTap: () {
-                              context.push('/rooms/manage');
+                              context.go('/rooms');
                             },
                           ),
                         ),
@@ -126,7 +126,7 @@ class DashboardScreen extends StatelessWidget {
                       color: AppTheme.primaryColor, // Highlight availability
                       fullWidth: true,
                       onTap: () {
-                        context.push('/rooms/available');
+                        context.go('/rooms?filter=available');
                       },
                     ),
                     const SizedBox(height: 16),
@@ -192,17 +192,17 @@ class DashboardScreen extends StatelessWidget {
                           _quickLink(context, 'Buildings',
                               CupertinoIcons.building_2_fill, '/buildings'),
                           const Divider(height: 1),
-                          _quickLink(
-                              context,
-                              'Manage rooms',
-                              CupertinoIcons.rectangle_split_3x1,
-                              '/rooms/manage'),
+                          _quickLink(context, 'Rooms',
+                              CupertinoIcons.rectangle_split_3x1, '/rooms'),
                           const Divider(height: 1),
                           _quickLink(context, 'Tenants',
                               CupertinoIcons.person_2, '/tenants'),
                           const Divider(height: 1),
-                          _quickLink(context, 'Available rooms',
-                              CupertinoIcons.bed_double, '/rooms/available'),
+                          _quickLink(
+                              context,
+                              'Available rooms',
+                              CupertinoIcons.bed_double,
+                              '/rooms?filter=available'),
                           const Divider(height: 1),
                           _quickLink(context, 'Financials',
                               CupertinoIcons.creditcard, '/financials'),

@@ -6,7 +6,7 @@ import 'package:bed_space/data/models/tenant_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
 import 'package:bed_space/presentation/blocs/dashboard/dashboard_bloc.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
-import 'package:bed_space/presentation/screens/vacant_beds_screen.dart';
+import 'package:bed_space/presentation/screens/rooms_screen.dart';
 import 'package:bed_space/presentation/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -122,7 +122,7 @@ void main() {
     (Size(320, 640), 1.5),
   ]) {
     testWidgets(
-        'all available rooms and bed actions fit $size at $textScale text scale',
+        'rooms opened on "available" list every free room at $size, $textScale x text',
         (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -138,65 +138,40 @@ void main() {
                   data: MediaQuery.of(context)
                       .copyWith(textScaler: TextScaler.linear(textScale)),
                   child: child!),
-              home: const VacantBedsScreen())));
+              home: const RoomsScreen(filter: 'available'))));
       await tester.pumpAndSettle();
-      expect(find.text('3 rooms · 4 beds available'), findsOneWidget);
-      expect(find.text('All buildings'), findsOneWidget);
+      expect(
+          tester
+              .widget<ChoiceChip>(
+                  find.widgetWithText(ChoiceChip, 'Available (3)'))
+              .selected,
+          isTrue);
+      expect(find.text('3 of 8 spaces'), findsOneWidget);
       final scrollable = find.byType(Scrollable).first;
       await tester.scrollUntilVisible(
-          find.byKey(const ValueKey('available-room-marina')), 200,
+          find.byKey(const ValueKey('room-card-marina')), 200,
           scrollable: scrollable);
       expect(find.text('Room 201'), findsOneWidget);
-      await tester.dragUntilVisible(
-          find.byKey(const ValueKey('available-room-main')),
-          scrollable,
-          const Offset(0, 250));
-      await tester.ensureVisible(find.text('Choose a bed').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Choose a bed').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Lower bed 1'), findsOneWidget);
-      expect(find.text('Upper bed 1'), findsOneWidget);
-      expect(find.text('Room 101'), findsOneWidget);
-      final bookButtons = find.widgetWithText(FilledButton, 'Book');
-      expect(bookButtons, findsNWidgets(2));
-      for (final button in bookButtons.evaluate()) {
-        expect(tester.getSize(find.byWidget(button.widget)).height,
-            greaterThanOrEqualTo(48));
-      }
+      expect(find.byKey(const ValueKey('room-card-full')), findsNothing);
+      expect(find.byKey(const ValueKey('room-card-closed')), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }
 
-  testWidgets('search and filters can return to every available room',
+  testWidgets('an unknown filter in the link falls back to all rooms',
       (tester) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
     final bloc = _Bloc();
     addTearDown(bloc.close);
     await tester.pumpWidget(BlocProvider<ManagementBloc>.value(
         value: bloc,
         child: MaterialApp(
-            theme: AppTheme.theme, home: const VacantBedsScreen())));
+            theme: AppTheme.theme,
+            home: const RoomsScreen(filter: 'nonsense'))));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Upper beds'));
-    await tester.pumpAndSettle();
-    expect(find.text('2 rooms · 2 beds available'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'Marina');
-    await tester.pumpAndSettle();
-    expect(find.text('No matching rooms'), findsOneWidget);
-    await tester.ensureVisible(find.text('Show all available rooms'));
-    await tester.tap(find.text('Show all available rooms'));
-    await tester.pumpAndSettle();
-    expect(find.text('3 rooms · 4 beds available'), findsOneWidget);
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Marina Residence').last);
-    await tester.pumpAndSettle();
-    expect(find.text('1 room · 1 bed available'), findsOneWidget);
-    expect(find.text('Room 201'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+    expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'All (8)'))
+            .selected,
+        isTrue);
   });
 }

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:bed_space/data/repositories/sheet_repository.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
-import 'package:bed_space/presentation/screens/rooms_management_screen.dart';
+import 'package:bed_space/presentation/screens/rooms_screen.dart';
 import 'package:bed_space/presentation/widgets/room_sharing_actions.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -90,9 +90,10 @@ void main() {
     });
     await http.runWithClient(() async {
       await tester.pumpWidget(BlocProvider<ManagementBloc>.value(
-          value: bloc,
-          child: const MaterialApp(home: RoomsManagementScreen())));
-      await tester.tap(find.byTooltip('Add Subroom'));
+          value: bloc, child: const MaterialApp(home: RoomsScreen())));
+      await tester.tap(find.byTooltip('Room options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add subroom'));
       await tester.pumpAndSettle();
       await tester.enterText(
           find.widgetWithText(TextField, 'Subroom Number / Name'), 'B');
@@ -108,7 +109,8 @@ void main() {
       await tester.tap(find.widgetWithText(ElevatedButton, 'Add Subroom'));
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
       expect(uploaded, isTrue);
       expect(repository.addedRoom?.media.single.fileId, 'video');
       expect(repository.addedRoom?.roomNumber, 'B');
