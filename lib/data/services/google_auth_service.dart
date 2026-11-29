@@ -20,6 +20,7 @@ import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'saas_service.dart';
 import 'google_token_store.dart';
+import 'google_sheets_service.dart';
 
 class GoogleAuthService {
   GoogleAuthService({http.Client? httpClient}) : _httpClient = httpClient;
@@ -114,11 +115,17 @@ class GoogleAuthService {
       // Supabase refreshes its own JWT, but not Google's provider token.
       final session = SaasService.client.auth.currentSession;
       if (session == null) return null;
-      final refreshToken = session.providerRefreshToken;
-      if (refreshToken != null &&
-          refreshToken.isNotEmpty &&
-          await GoogleTokenStore.readRefreshToken(session.user.id) == null) {
-        await GoogleTokenStore.saveRefreshToken(session.user.id, refreshToken);
+      // Google's long-lived refresh token goes to the server, never to local
+      // storage. Supabase only keeps it in the session until its next refresh,
+      // so hand it over now; one saved by an older version is migrated too.
+      final fresh = session.providerRefreshToken;
+      final handover =
+          fresh != null && fresh.isNotEmpty && !_handedOver.contains(fresh)
+              ? fresh
+              : await GoogleTokenStore.readPendingRefreshToken(session.user.id);
+      if (handover != null) {
+        final token = await _renewGoogleAccess(session, handover: handover);
+        if (token != null) return token;
       }
       final candidates = <String>{
         // The callback token contains the permissions just granted by Google.
@@ -135,61 +142,9 @@ class GoogleAuthService {
           return token;
         }
       }
-      final savedRefresh =
-          await GoogleTokenStore.readRefreshToken(session.user.id);
-      if (savedRefresh == null || savedRefresh.isEmpty) {
-        connectionError ??=
-            'Google did not return storage credentials. Reconnect Google Sheets & Drive. Reference: GOOGLE_CREDENTIALS';
-        return null;
-      }
-      try {
-        if (session.isExpired) {
-          await SaasService.client.auth
-              .refreshSession()
-              .timeout(const Duration(seconds: 8));
-        }
-        if (SaasService.userId != session.user.id) return null;
-        final response = await SaasService.client.functions
-            .invoke('refresh-google-session', body: {
-          'refresh_token': savedRefresh
-        }).timeout(const Duration(seconds: 25));
-        final result = response.data as Map<String, dynamic>;
-        final token = result['access_token'] as String?;
-        if (token == null || SaasService.userId != session.user.id) {
-          return null;
-        }
-        final rotated = result['refresh_token'] as String?;
-        if (rotated != null && rotated.isNotEmpty) {
-          await GoogleTokenStore.saveRefreshToken(session.user.id, rotated);
-        }
-        if (!await _validGoogleToken(token, session.user.email) ||
-            SaasService.userId != session.user.id) {
-          return null;
-        }
-        await GoogleTokenStore.save(session.user.id, token);
-        return token;
-      } on FunctionException catch (error) {
-        connectionError = switch (error.status) {
-          404 =>
-            'Google renewal is not deployed. Reconnect Google or ask the administrator to deploy refresh-google-session. Reference: GOOGLE_RENEW_DEPLOY',
-          503 =>
-            'Automatic Google renewal is not configured. Reconnect Google or ask the administrator to configure the Google OAuth credentials. Reference: GOOGLE_RENEW_CONFIG',
-          401 =>
-            'Your account session needs renewal. Sign in again. Reference: GOOGLE_RENEW_SESSION',
-          _ =>
-            'Google access could not be renewed. Reconnect Google Sheets & Drive. Reference: GOOGLE_RENEW_FAILED',
-        };
-        return null;
-      } on TimeoutException {
-        connectionError =
-            'Google renewal timed out. Retry or reconnect Google. Reference: GOOGLE_TIMEOUT';
-        return null;
-      } catch (_) {
-        connectionError ??=
-            'Google access could not be renewed. Reconnect Google Sheets & Drive. Reference: GOOGLE_RENEW_FAILED';
-        // Keep the app's account session. Only Google may need reconnecting.
-        return null;
-      }
+      // A hand-over that just failed has already set connectionError.
+      if (handover != null) return null;
+      return _renewGoogleAccess(session);
     }
     if (kIsWeb && const String.fromEnvironment('GOOGLE_CLIENT_ID').isEmpty) {
       return null;
@@ -202,6 +157,97 @@ class GoogleAuthService {
       return auth.accessToken;
     } catch (e) {
       return null;
+    }
+  }
+
+  /// Refresh tokens this app run has already handed to the server.
+  static final Set<String> _handedOver = {};
+
+  /// Ask the server for a short-lived Google access token. With [handover],
+  /// that refresh token is first saved server-side and dropped locally.
+  Future<String?> _renewGoogleAccess(Session session, {String? handover}) =>
+      renewWithServer(
+        owner: session.user.id,
+        email: session.user.email,
+        handover: handover,
+        currentUser: () => SaasService.userId,
+        invoke: (body) async {
+          if (session.isExpired) {
+            await SaasService.client.auth
+                .refreshSession()
+                .timeout(const Duration(seconds: 8));
+          }
+          if (SaasService.userId != session.user.id) return null;
+          final response = await SaasService.client.functions
+              .invoke('refresh-google-session', body: body)
+              .timeout(const Duration(seconds: 25));
+          return Map<String, dynamic>.from(response.data as Map);
+        },
+      );
+
+  @visibleForTesting
+  Future<String?> renewWithServer({
+    required String owner,
+    required String? email,
+    required String? handover,
+    required String? Function() currentUser,
+    required Future<Map<String, dynamic>?> Function(Map<String, dynamic> body)
+        invoke,
+  }) async {
+    var stored = false;
+    try {
+      final result =
+          await invoke({if (handover != null) 'refresh_token': handover});
+      if (result == null || currentUser() != owner) return null;
+      if (handover != null) {
+        if (result['stored'] == true) {
+          stored = true;
+          _handedOver.add(handover);
+          await GoogleTokenStore.clearPendingRefreshToken(owner);
+        } else {
+          // The server predates the vault: keep the token so renewal works.
+          final rotated = result['refresh_token'] as String?;
+          await GoogleTokenStore.savePendingRefreshToken(
+              owner, rotated?.isNotEmpty == true ? rotated! : handover);
+          stored = true;
+        }
+      }
+      final token = result['access_token'] as String?;
+      if (token == null || currentUser() != owner) return null;
+      if (!await _validGoogleToken(token, email) || currentUser() != owner) {
+        return null;
+      }
+      await GoogleTokenStore.save(owner, token);
+      return token;
+    } on FunctionException catch (error) {
+      connectionError = switch (error.status) {
+        400 =>
+          'Google did not return storage credentials. Reconnect Google Sheets & Drive. Reference: GOOGLE_CREDENTIALS',
+        404 =>
+          'Google renewal is not deployed. Reconnect Google or ask the administrator to deploy refresh-google-session. Reference: GOOGLE_RENEW_DEPLOY',
+        503 =>
+          'Automatic Google renewal is not configured. Reconnect Google or ask the administrator to configure the Google OAuth credentials. Reference: GOOGLE_RENEW_CONFIG',
+        401 =>
+          'Your account session needs renewal. Sign in again. Reference: GOOGLE_RENEW_SESSION',
+        _ =>
+          'Google access could not be renewed. Reconnect Google Sheets & Drive. Reference: GOOGLE_RENEW_FAILED',
+      };
+      return null;
+    } on TimeoutException {
+      connectionError =
+          'Google renewal timed out. Retry or reconnect Google. Reference: GOOGLE_TIMEOUT';
+      return null;
+    } catch (_) {
+      connectionError ??=
+          'Google access could not be renewed. Reconnect Google Sheets & Drive. Reference: GOOGLE_RENEW_FAILED';
+      // Keep the app's account session. Only Google may need reconnecting.
+      return null;
+    } finally {
+      // Not handed over (offline, server error): keep it until the next try,
+      // because Supabase drops it from the session on its next refresh.
+      if (handover != null && !stored && currentUser() == owner) {
+        await GoogleTokenStore.savePendingRefreshToken(owner, handover);
+      }
     }
   }
 
@@ -269,6 +315,7 @@ class GoogleAuthService {
       if (userId != null) await GoogleTokenStore.clear(userId);
       return;
     }
+    GoogleSheetsService.resetLegacyToken();
     await _googleSignIn.signOut();
   }
 

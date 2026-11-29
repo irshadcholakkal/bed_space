@@ -44,12 +44,16 @@ class _BackupDialogState extends State<_BackupDialog> {
     final body = <String, dynamic>{'action': action};
     if (action == 'enable') {
       final owner = SaasService.userId;
-      final token =
-          owner == null ? null : await GoogleTokenStore.readRefreshToken(owner);
-      if (token == null || token.isEmpty || owner != SaasService.userId) {
+      if (owner == null) {
         throw const FormatException('Reconnect Google and try again.');
       }
-      body['refresh_token'] = token;
+      // The server uses the Google connection it holds; a token still waiting
+      // to be handed over is sent along.
+      final pending = await GoogleTokenStore.readPendingRefreshToken(owner);
+      if (owner != SaasService.userId) {
+        throw const FormatException('Reconnect Google and try again.');
+      }
+      if (pending != null) body['refresh_token'] = pending;
     }
     final response = await SaasService.client.functions
         .invoke('workspace-backups', body: body)

@@ -166,6 +166,26 @@ The app now recognizes error callbacks at startup and shows a retryable sign-in
 screen instead of silently returning to the landing page. This improves error
 handling but cannot repair Google/Supabase server credentials.
 
+## Google connection vault
+
+Google refresh tokens are kept only on the server, never in the browser. The
+app hands the token to `refresh-google-session` right after Google consent; the
+function seals it with AES-GCM in `public.google_connections`, and from then on
+the browser only receives short-lived access tokens.
+
+Deploy in this order, before shipping a PWA build that relies on it:
+
+1. Apply `supabase/migrations/202611290001_google_connections.sql`.
+2. Set the `GOOGLE_TOKEN_KEY` Edge Function secret to a random 32-byte key in
+   standard Base64 (`openssl rand -base64 32`). Keep it stable; if it changes,
+   each owner must reconnect Google.
+3. Redeploy `refresh-google-session`, `workspace-employees` and
+   `workspace-backups`, which all read the vault.
+
+Older app versions keep working: the functions still accept a refresh token in
+the request and save it to the vault. Devices that stored one locally hand it
+over on their next Google renewal and then delete it.
+
 ## Employee access
 
 Use the Supabase project that matches `SUPABASE_URL` in `.env`. Apply the

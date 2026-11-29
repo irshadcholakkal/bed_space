@@ -130,7 +130,8 @@ void main() {
     local = LocalDatabaseService();
     expect((await local.getTenants()).single.tenantName, 'Existing tenant');
     expect(await local.getBookings(), isEmpty);
-    expect(await (await local.database).getVersion(), 11);
+    expect(await (await local.database).getVersion(), 12);
+    expect(await local.getFailedMutations(), isEmpty);
   });
 
   test(

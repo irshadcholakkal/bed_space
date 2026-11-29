@@ -22,6 +22,7 @@ import '../screens/settings_screen.dart';
 import '../screens/buildings_management_screen.dart';
 import '../screens/rooms_management_screen.dart';
 import '../screens/tenants_management_screen.dart';
+import '../screens/rent_balance_screen.dart';
 import '../screens/vacant_beds_screen.dart';
 import '../screens/room_expenses_screen.dart';
 import '../screens/billing_admin_screen.dart';

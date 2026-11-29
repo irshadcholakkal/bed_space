@@ -41,13 +41,29 @@ class LocalDatabaseService {
     final path = kIsWeb ? name : join(await getDatabasesPath(), name);
     return await openDatabase(
       path,
-      version: 11,
+      version: 12,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
   }
 
+  /// Changes Sheets kept rejecting, set aside so later changes can sync.
+  /// The payload is kept so the change can be inspected or retried.
+  static Future<void> _createFailedMutations(DatabaseExecutor db) =>
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS failed_mutations(
+          id TEXT PRIMARY KEY,
+          type TEXT,
+          payload TEXT,
+          timestamp TEXT,
+          retry_count INTEGER,
+          error TEXT,
+          failed_at TEXT
+        )
+      ''');
+
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion >= 2 && oldVersion < 12) await _createFailedMutations(db);
     if (oldVersion >= 2 && oldVersion < 11) {
       await db.execute(
           "ALTER TABLE rooms ADD COLUMN room_type TEXT NOT NULL DEFAULT 'bedspace'");
@@ -200,6 +216,7 @@ class LocalDatabaseService {
         retry_count INTEGER
       )
     ''');
+    await _createFailedMutations(db);
 
     await db.execute('''
       CREATE TABLE expenses(
@@ -823,6 +840,33 @@ class LocalDatabaseService {
     );
   }
 
+  /// Move a change Sheets keeps rejecting out of the queue in one step.
+  Future<void> parkMutation(Map<String, dynamic> item, String error) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert(
+        'failed_mutations',
+        {
+          'id': item['id'],
+          'type': item['type'],
+          'payload': item['payload'],
+          'timestamp': item['timestamp'],
+          'retry_count': item['retry_count'],
+          'error': error,
+          'failed_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn
+          .delete('mutation_queue', where: 'id = ?', whereArgs: [item['id']]);
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> getFailedMutations() async {
+    final db = await database;
+    return db.query('failed_mutations', orderBy: 'failed_at ASC');
+  }
+
   Future<void> clearAll() async {
     final db = await database;
     await db.transaction((txn) async {
@@ -834,6 +878,7 @@ class LocalDatabaseService {
       await txn.delete('expenses');
       await txn.delete('bookings');
       await txn.delete('mutation_queue');
+      await txn.delete('failed_mutations');
     });
   }
 }

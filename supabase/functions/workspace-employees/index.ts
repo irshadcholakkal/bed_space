@@ -1,5 +1,7 @@
 import { database, required } from "../_shared/backend.ts";
 import { refreshGoogleAccess } from "../_shared/google-session.mjs";
+import { ownerRefreshToken } from "../_shared/google-vault-store.ts";
+import { VaultEmpty } from "../_shared/google-vault.mjs";
 
 const permissions = [
   "occupancy",
@@ -371,7 +373,15 @@ Deno.serve(async (request: Request) => {
     }
     if (action === "connect") {
       const binding = await storage(user.id);
-      const refresh = field(input.refresh_token, "Google connection", 4096);
+      // Older app versions send the token; current ones rely on the vault.
+      const refresh = input.refresh_token === undefined
+        ? await ownerRefreshToken(user.id).catch((error) => {
+          if (error instanceof VaultEmpty) {
+            throw new RequestError("Reconnect Google from Settings, then try again.", 409);
+          }
+          throw error;
+        })
+        : field(input.refresh_token, "Google connection", 4096);
       const token = await googleToken(refresh, binding.google_email);
       await sheetApi(binding.spreadsheet_id, token).request(
         "?fields=spreadsheetId",

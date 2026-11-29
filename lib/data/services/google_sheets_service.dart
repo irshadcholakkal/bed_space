@@ -15,6 +15,7 @@ library;
 /// - Is designed for internal / prototype usage
 
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/building_model.dart';
 import '../models/room_model.dart';
@@ -25,6 +26,26 @@ import '../models/expense_model.dart';
 import '../models/booking_model.dart';
 import 'google_auth_service.dart';
 import 'saas_service.dart';
+
+/// Google access is missing, expired or belongs to another account. Affects
+/// every request equally, so queued changes should wait rather than fail.
+class GoogleConnectionError extends StateError {
+  GoogleConnectionError(super.message);
+}
+
+/// A Sheets values request returned a non-200 status.
+class SheetsApiException implements Exception {
+  SheetsApiException(this.statusCode, this.message);
+  final int statusCode;
+  final String message;
+
+  /// Only a 400 is specific to the request; auth, quota, missing-sheet and
+  /// server errors affect the whole workspace and are worth retrying.
+  bool get isRequestError => statusCode == 400;
+
+  @override
+  String toString() => 'Exception: $message';
+}
 
 class GoogleSheetsService {
   /// Locate or create a private customer-owned document folder.
@@ -99,22 +120,84 @@ class GoogleSheetsService {
   static const String _baseUrl =
       'https://sheets.googleapis.com/v4/spreadsheets';
 
+  /// Google access tokens last about an hour; renew well before that.
+  static const _legacyTokenLifetime = Duration(minutes: 45);
+  static const _legacyRetryDelay = Duration(minutes: 5);
+  static (String, DateTime)? _legacyRenewed;
+  static DateTime? _legacyRetryAfter;
+  static Future<String?>? _legacyRenewal;
+
+  /// Silent Google sign-in, used to renew access outside Supabase mode.
+  @visibleForTesting
+  static Future<String?> Function() legacyRenew =
+      () => GoogleAuthService().signInSilently();
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
+  /// Forget renewed access, e.g. when the Google account signs out.
+  static void resetLegacyToken() {
+    _legacyRenewed = null;
+    _legacyRetryAfter = null;
+    _legacyRenewal = null;
+  }
+
+  /// Outside Supabase mode nothing else renews Google access, so a workspace
+  /// open for over an hour would keep sending an expired token. Renew it
+  /// silently (shared by every instance) before it expires.
+  Future<String> _legacyAccessToken() async {
+    final renewed = _legacyRenewed;
+    final now = clock();
+    if (renewed != null && now.difference(renewed.$2) < _legacyTokenLifetime) {
+      return renewed.$1;
+    }
+    // Best available token if renewal is unavailable (e.g. no silent sign-in).
+    final fallback = renewed?.$1 ?? accessToken;
+    if (_legacyRetryAfter != null && now.isBefore(_legacyRetryAfter!)) {
+      return fallback;
+    }
+    final token = await (_legacyRenewal ??= _renewLegacyToken());
+    if (token != null && token.isNotEmpty) {
+      _legacyRenewed = (token, clock());
+      _legacyRetryAfter = null;
+      return token;
+    }
+    // Try again in a few minutes rather than on every request.
+    _legacyRetryAfter = clock().add(_legacyRetryDelay);
+    return fallback;
+  }
+
+  static Future<String?> _renewLegacyToken() async {
+    // Re-wrap so the future is a true Future<String?>: a renewer that only
+    // throws is a Future<Never>, which rejects the null onTimeout result.
+    Future<String?> renewal() async => legacyRenew();
+    try {
+      return await renewal()
+          .timeout(const Duration(seconds: 15), onTimeout: () => null);
+    } catch (_) {
+      return null; // e.g. no signed-in Google account on this device
+    } finally {
+      _legacyRenewal = null;
+    }
+  }
+
   Future<Map<String, String>> get _headers async {
     String? token = accessToken;
     if (tokenProvider != null) {
       token = await tokenProvider!();
-    } else if (SaasService.configured) {
+    } else if (!SaasService.configured) {
+      token = await _legacyAccessToken();
+    } else {
       if (_accountOwner == null || _accountOwner != SaasService.userId) {
-        throw StateError(
+        throw GoogleConnectionError(
             'The workspace account changed. Reopen the workspace.');
       }
       token = await GoogleAuthService().signInSilently();
       if (_accountOwner != SaasService.userId) {
-        throw StateError('The workspace account changed.');
+        throw GoogleConnectionError('The workspace account changed.');
       }
     }
     if (token == null || token.isEmpty) {
-      throw StateError(
+      throw GoogleConnectionError(
           'Google connection needs renewal. Your account and local changes are saved. Reconnect Google to sync.');
     }
     return {
@@ -331,20 +414,26 @@ class GoogleSheetsService {
         .timeout(const Duration(seconds: 30));
 
     if (response.statusCode != 200) {
-      throw Exception('Failed to write to sheet: ${response.body}');
+      throw SheetsApiException(
+          response.statusCode, 'Failed to write to sheet: ${response.body}');
     }
   }
 
   /// Let Sheets choose the row so concurrent collectors can append safely.
-  Future<void> _appendRow(String sheetName, String range, List<dynamic> row) async {
+  Future<void> _appendRow(
+      String sheetName, String range, List<dynamic> row) async {
     final url = '$_baseUrl/$sheetId/values/$sheetName!$range:append'
         '?valueInputOption=RAW&insertDataOption=INSERT_ROWS';
     final response = await http
-        .post(Uri.parse(url), headers: await _headers,
-            body: jsonEncode({'values': [row]}))
+        .post(Uri.parse(url),
+            headers: await _headers,
+            body: jsonEncode({
+              'values': [row]
+            }))
         .timeout(const Duration(seconds: 30));
     if (response.statusCode != 200) {
-      throw Exception('Failed to append to sheet: ${response.body}');
+      throw SheetsApiException(
+          response.statusCode, 'Failed to append to sheet: ${response.body}');
     }
   }
 
@@ -352,10 +441,10 @@ class GoogleSheetsService {
   Future<List<List<String>>> _readRange(String sheetName, String range) async {
     final url = '$_baseUrl/$sheetId/values/$sheetName!$range';
 
-    final response = await http
-        .get(Uri.parse(url),
-            headers: {...await _headers, 'Cache-Control': 'no-cache'})
-        .timeout(const Duration(seconds: 30));
+    final response = await http.get(Uri.parse(url), headers: {
+      ...await _headers,
+      'Cache-Control': 'no-cache'
+    }).timeout(const Duration(seconds: 30));
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -367,7 +456,8 @@ class GoogleSheetsService {
           .toList()
           .cast<List<String>>();
     } else {
-      throw Exception('Failed to read from sheet: ${response.body}');
+      throw SheetsApiException(
+          response.statusCode, 'Failed to read from sheet: ${response.body}');
     }
   }
 
@@ -467,8 +557,13 @@ class GoogleSheetsService {
     ];
     final existing =
         rows.indexWhere((row) => row.isNotEmpty && row[0] == newRow[0]);
-    final rowNumber = existing < 0 ? rows.length + 1 : existing + 1;
-    await _writeRange('Buildings', 'A$rowNumber:D$rowNumber', [newRow]);
+    if (existing < 0) {
+      // Append so concurrent writers never claim the same row number.
+      await _appendRow('Buildings', 'A:D', newRow);
+    } else {
+      final rowNumber = existing + 1;
+      await _writeRange('Buildings', 'A$rowNumber:D$rowNumber', [newRow]);
+    }
   }
 
   // Rooms CRUD
@@ -572,8 +667,13 @@ class GoogleSheetsService {
     ];
     final existing =
         rows.indexWhere((row) => row.isNotEmpty && row[0] == newRow[0]);
-    final rowNumber = existing < 0 ? rows.length + 1 : existing + 1;
-    await _writeRange('Rooms', 'A$rowNumber:N$rowNumber', [newRow]);
+    if (existing < 0) {
+      // Append so concurrent writers never claim the same row number.
+      await _appendRow('Rooms', 'A:N', newRow);
+    } else {
+      final rowNumber = existing + 1;
+      await _writeRange('Rooms', 'A$rowNumber:N$rowNumber', [newRow]);
+    }
   }
 
   // Beds CRUD
@@ -601,8 +701,13 @@ class GoogleSheetsService {
     ];
     final existing =
         rows.indexWhere((row) => row.isNotEmpty && row[0] == newRow[0]);
-    final rowNumber = existing < 0 ? rows.length + 1 : existing + 1;
-    await _writeRange('Beds', 'A$rowNumber:D$rowNumber', [newRow]);
+    if (existing < 0) {
+      // Append so concurrent writers never claim the same row number.
+      await _appendRow('Beds', 'A:D', newRow);
+    } else {
+      final rowNumber = existing + 1;
+      await _writeRange('Beds', 'A$rowNumber:D$rowNumber', [newRow]);
+    }
   }
 
   Future<void> updateBedStatus(String bedId, BedStatus status) async {
@@ -617,7 +722,7 @@ class GoogleSheetsService {
   Future<void> deleteBed(String bedId) async {
     final rows = await _readRange('Beds', 'A2:D');
     for (int i = 0; i < rows.length; i++) {
-      if (rows[i][0] == bedId) {
+      if (rows[i].isNotEmpty && rows[i][0] == bedId) {
         await _writeRange('Beds', 'A${i + 2}:D${i + 2}', [
           ['', '', '', '']
         ]);
@@ -745,16 +850,21 @@ class GoogleSheetsService {
     ];
     final existing =
         rows.indexWhere((row) => row.isNotEmpty && row[0] == newRow[0]);
-    final rowNumber = existing < 0 ? rows.length + 1 : existing + 1;
-    await _writeRange('Expenses', 'A$rowNumber:G$rowNumber', [newRow]);
+    if (existing < 0) {
+      // Append so concurrent writers never claim the same row number.
+      await _appendRow('Expenses', 'A:G', newRow);
+    } else {
+      final rowNumber = existing + 1;
+      await _writeRange('Expenses', 'A$rowNumber:G$rowNumber', [newRow]);
+    }
   }
 
   Future<void> deleteExpense(String expenseId) async {
-    final rows = await _readRange('Expenses', 'A2:F');
+    final rows = await _readRange('Expenses', 'A2:G');
     for (int i = 0; i < rows.length; i++) {
-      if (rows[i][0] == expenseId) {
-        await _writeRange('Expenses', 'A${i + 2}:F${i + 2}', [
-          ['', '', '', '', '', '']
+      if (rows[i].isNotEmpty && rows[i][0] == expenseId) {
+        await _writeRange('Expenses', 'A${i + 2}:G${i + 2}', [
+          ['', '', '', '', '', '', ''] // A:G, including tenant_id
         ]);
         break;
       }
@@ -781,7 +891,7 @@ class GoogleSheetsService {
   Future<void> deleteBuilding(String buildingId) async {
     final rows = await _readRange('Buildings', 'A2:D');
     for (int i = 0; i < rows.length; i++) {
-      if (rows[i][0] == buildingId) {
+      if (rows[i].isNotEmpty && rows[i][0] == buildingId) {
         await _writeRange('Buildings', 'A${i + 2}:D${i + 2}', [
           ['', '', '', '']
         ]);
@@ -806,7 +916,7 @@ class GoogleSheetsService {
   Future<void> deleteTenant(String tenantId) async {
     final rows = await _readRange('Tenants', 'A2:L');
     for (int i = 0; i < rows.length; i++) {
-      if (rows[i][0] == tenantId) {
+      if (rows[i].isNotEmpty && rows[i][0] == tenantId) {
         // Ensure row has enough columns (up to index 10 for 'active')
         while (rows[i].length <= 10) {
           rows[i].add('');
@@ -822,7 +932,7 @@ class GoogleSheetsService {
   Future<void> deletePayment(String paymentId) async {
     final rows = await _readRange('Payments', 'A2:E');
     for (int i = 0; i < rows.length; i++) {
-      if (rows[i][0] == paymentId) {
+      if (rows[i].isNotEmpty && rows[i][0] == paymentId) {
         await _writeRange('Payments', 'A${i + 2}:E${i + 2}', [
           ['', '', '', '', '']
         ]);

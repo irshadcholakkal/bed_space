@@ -1,5 +1,6 @@
 ﻿import { required } from '../_shared/backend.ts';
-import { refreshGoogleAccess } from '../_shared/google-session.mjs';
+import { renewGoogleAccess, VaultEmpty } from '../_shared/google-vault.mjs';
+import { googleVault } from '../_shared/google-vault-store.ts';
 
 Deno.serve(async (request: Request) => {
   const origin = new URL(Deno.env.get('APP_URL') || 'https://bedspace.thepercentagecompany.com').origin;
@@ -21,13 +22,17 @@ Deno.serve(async (request: Request) => {
     const clientId = Deno.env.get('GOOGLE_OAUTH_CLIENT_ID');
     const clientSecret = Deno.env.get('GOOGLE_OAUTH_CLIENT_SECRET');
     if (!clientId || !clientSecret) return reply({ error: 'Automatic Google reconnection has not been configured.' }, 503);
-    const input = await request.json();
-    if (typeof input.refresh_token !== 'string' || !input.refresh_token || input.refresh_token.length > 4096) {
-      return reply({ error: 'Reconnect Google once to enable automatic renewal.' }, 400);
+    const input = await request.json().catch(() => ({}));
+    const supplied = input.refresh_token;
+    if (supplied !== undefined && (typeof supplied !== 'string' || !supplied || supplied.length > 4096)) {
+      return reply({ error: 'Reconnect Google and try again.' }, 400);
     }
-    const tokens = await refreshGoogleAccess({ refreshToken: input.refresh_token, email: user.email, clientId, clientSecret });
-    return reply(tokens);
-  } catch (_) {
+    // A token is only sent once, right after Google consent (or by an older
+    // app version); it is saved here and never returned to the browser.
+    return reply(await renewGoogleAccess({ owner: user.id, email: user.email, refreshToken: supplied,
+      key: await googleVault.key(), load: googleVault.load, save: googleVault.save, clientId, clientSecret }));
+  } catch (error) {
+    if (error instanceof VaultEmpty) return reply({ error: error.message }, 400);
     // Never return Google response bodies, client secrets or refresh tokens.
     return reply({ error: 'Could not renew Google access. Reconnect Google and try again.' }, 502);
   }

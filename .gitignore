@@ -53,3 +53,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Supabase CLI local state (linked project ref, account details)
+supabase/.temp/
+
+# Captured analyzer/build output in the project root
+/analy*_output*.txt
+/analyze_errors*.txt
+/build_error*.txt

@@ -1,6 +1,7 @@
 /// Bedspace PWA: Supabase customer identity and customer-owned Google storage.
 library;
 
+import 'dart:ui' show DartPluginRegistrant;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
@@ -29,10 +30,20 @@ import 'presentation/routing/app_routes.dart';
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
-  Workmanager().executeTask((task, inputData) async {
-    final success = await SyncWorker().processQueue();
-    return Future.value(success);
-  });
+  Workmanager().executeTask((task, inputData) => runBackgroundSync());
+}
+
+/// Runs in a fresh background isolate, where none of main()'s setup exists.
+@visibleForTesting
+Future<bool> runBackgroundSync() async {
+  // Plugins implemented in Dart (e.g. shared_preferences) are only registered
+  // automatically for the main isolate.
+  DartPluginRegistrant.ensureInitialized();
+  // Supabase mode syncs in the foreground and Supabase is not initialised
+  // here. A task left by an earlier build reports success so it stops retrying.
+  if (SaasService.configured) return true;
+  initializeDatabasePlatform();
+  return SyncWorker().processQueue();
 }
 
 void main() async {
@@ -43,18 +54,30 @@ void main() async {
   await SaasService.initialize();
 
   // Workmanager supports Android and iOS, and accesses dart:io on creation.
-  if (!SaasService.configured &&
-      !kIsWeb &&
+  final backgroundCapable = !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS)) {
-    await Workmanager().initialize(callbackDispatcher);
-
-    await Workmanager().registerPeriodicTask(
-      'sync-task',
-      'background-sync',
-      frequency: const Duration(minutes: 15),
-      constraints: Constraints(networkType: NetworkType.connected),
-    );
+          defaultTargetPlatform == TargetPlatform.iOS);
+  if (backgroundCapable && SaasService.configured) {
+    // Remove the periodic sync an earlier non-Supabase build may have left.
+    // Best effort: this clean-up must never block app start.
+    try {
+      await Workmanager().initialize(callbackDispatcher);
+      await Workmanager().cancelByUniqueName('sync-task');
+    } catch (_) {}
+  } else if (backgroundCapable) {
+    // Background sync is a bonus; the foreground still syncs if the platform
+    // refuses it (iOS needs BGTaskScheduler identifiers in Info.plist).
+    try {
+      await Workmanager().initialize(callbackDispatcher);
+      await Workmanager().registerPeriodicTask(
+        'sync-task',
+        'background-sync',
+        frequency: const Duration(minutes: 15),
+        constraints: Constraints(networkType: NetworkType.connected),
+      );
+    } catch (error) {
+      debugPrint('Background sync unavailable: $error');
+    }
   }
 
   // Initialize timezone for notifications

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { database, required } from "../_shared/backend.ts";
 import { refreshGoogleAccess } from "../_shared/google-session.mjs";
+import { ownerRefreshToken } from "../_shared/google-vault-store.ts";
 
 import {
   counts,
@@ -256,21 +257,31 @@ Deno.serve(async (request) => {
       return reply({ error: "Unknown action" }, 400);
     }
     if (!current) return reply({ error: "Connect your workspace first." }, 409);
-    if (
+    // Older app versions send the token; current ones rely on the vault.
+    let refreshToken: string;
+    if (input.refresh_token === undefined) {
+      try {
+        refreshToken = await ownerRefreshToken(user.id);
+      } catch {
+        return reply({ error: "Reconnect Google and try again." }, 409);
+      }
+    } else if (
       typeof input.refresh_token !== "string" || !input.refresh_token ||
       input.refresh_token.length > 4096
     ) {
       return reply({ error: "Reconnect Google and try again." }, 400);
+    } else {
+      refreshToken = input.refresh_token;
     }
 
     let tokens;
     try {
-      tokens = await access(input.refresh_token, current.google_email);
+      tokens = await access(refreshToken, current.google_email);
     } catch {
       return reply({ error: "Reconnect Google and try again." }, 409);
     }
     const encrypted = await encrypt(
-      tokens.refresh_token ?? input.refresh_token,
+      tokens.refresh_token ?? refreshToken,
       user.id,
     );
     if (matches(backup, current)) {

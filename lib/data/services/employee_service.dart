@@ -55,16 +55,16 @@ class EmployeeService {
     }
   }
 
+  /// The server uses the Google connection it already holds for this owner.
   static Future<void> connect() async {
     final owner = SaasService.userId;
-    final token =
-        owner == null ? null : await GoogleTokenStore.readRefreshToken(owner);
-    if (token == null || token.isEmpty) {
+    if (owner == null) {
       throw const EmployeeRequestException(
         'Reconnect Google from Settings, then try again.',
       );
     }
-    await call('connect', {'refresh_token': token});
+    final pending = await GoogleTokenStore.readPendingRefreshToken(owner);
+    await call('connect', {if (pending != null) 'refresh_token': pending});
   }
 
   static List<Map<String, dynamic>> rows(

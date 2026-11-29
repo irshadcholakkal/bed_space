@@ -45,11 +45,10 @@ class SaasService {
           (newSignIn || await GoogleTokenStore.read(session.user.id) == null)) {
         await GoogleTokenStore.save(session.user.id, session.providerToken!);
       }
-      if (session.providerRefreshToken?.isNotEmpty == true &&
-          (newSignIn ||
-              await GoogleTokenStore.readRefreshToken(session.user.id) ==
-                  null)) {
-        await GoogleTokenStore.saveRefreshToken(
+      // Held only until GoogleAuthService hands it to the server (seconds
+      // after sign-in); Supabase drops it from the session on refresh.
+      if (newSignIn && session.providerRefreshToken?.isNotEmpty == true) {
+        await GoogleTokenStore.savePendingRefreshToken(
             session.user.id, session.providerRefreshToken!);
       }
     } catch (_) {
