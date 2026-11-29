@@ -1,163 +1,319 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/services/google_token_store.dart';
 import '../../data/services/saas_service.dart';
+import '../theme/app_theme.dart';
+import 'error_info.dart';
 
-class WorkspaceBackupTile extends StatelessWidget {
-  const WorkspaceBackupTile({super.key});
+/// Talks to the workspace-backups function. Replaceable in tests.
+typedef BackupRequest = Future<Map<String, dynamic>> Function(String action);
 
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: const Icon(Icons.backup_outlined),
-      title: const Text('Automatic backups'),
-      subtitle: const Text('Refresh the Backup spreadsheet every seven days'),
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (_) => const _BackupDialog(),
-      ),
+/// What the backup service last reported.
+@immutable
+class BackupStatus {
+  final bool enabled;
+  final bool running;
+  final bool workspaceChanged;
+  final DateTime? lastBackupAt;
+  final DateTime? nextBackupAt;
+  final String? fileId;
+  final String? problem;
+
+  const BackupStatus({
+    this.enabled = false,
+    this.running = false,
+    this.workspaceChanged = false,
+    this.lastBackupAt,
+    this.nextBackupAt,
+    this.fileId,
+    this.problem,
+  });
+
+  factory BackupStatus.fromJson(Map<String, dynamic> json) {
+    DateTime? date(String key) => json[key] is String
+        ? DateTime.tryParse(json[key] as String)?.toLocal()
+        : null;
+    return BackupStatus(
+      enabled: json['enabled'] == true,
+      running: json['running'] == true,
+      workspaceChanged: json['workspace_changed'] == true,
+      lastBackupAt: date('last_backup_at'),
+      nextBackupAt: date('next_backup_at'),
+      fileId: json['last_file_id'] as String?,
+      problem: json['last_error'] as String?,
     );
   }
 }
 
-class _BackupDialog extends StatefulWidget {
-  const _BackupDialog();
-
-  @override
-  State<_BackupDialog> createState() => _BackupDialogState();
+/// Turns the function's failures into one readable sentence.
+String backupErrorMessage(Object error) {
+  if (error is FunctionException) {
+    final details = error.details;
+    if (details is Map && details['error'] is String) {
+      return details['error'] as String;
+    }
+    if (error.status == 404) {
+      return 'Automatic backups are not set up on the server yet. '
+          'Deploy the workspace-backups function (see docs/SAAS_SETUP.md).';
+    }
+    return 'The backup service is unavailable right now. Try again shortly.';
+  }
+  if (error is FormatException) return error.message;
+  return friendlyMessage(error);
 }
 
-class _BackupDialogState extends State<_BackupDialog> {
-  Map<String, dynamic>? _status;
+Future<Map<String, dynamic>> _invoke(String action) async {
+  final body = <String, dynamic>{'action': action};
+  if (action == 'enable' || action == 'backup_now') {
+    final owner = SaasService.userId;
+    if (owner == null) {
+      throw const FormatException('Sign in again, then try once more.');
+    }
+    // The server uses the Google connection it holds; a token from a recent
+    // Google sign-in that has not been handed over yet is sent along.
+    final pending = await GoogleTokenStore.readPendingRefreshToken(owner);
+    if (pending != null) body['refresh_token'] = pending;
+  }
+  final response = await SaasService.client.functions
+      .invoke('workspace-backups', body: body)
+      // A backup copies every tab, so allow it time to finish.
+      .timeout(Duration(seconds: action == 'status' ? 30 : 120));
+  return Map<String, dynamic>.from(response.data as Map);
+}
+
+String _when(BuildContext context, DateTime date) {
+  final format = MaterialLocalizations.of(context);
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(date.year, date.month, date.day);
+  final time = format.formatTimeOfDay(TimeOfDay.fromDateTime(date));
+  final difference = day.difference(today).inDays;
+  final label = switch (difference) {
+    0 => 'today',
+    -1 => 'yesterday',
+    1 => 'tomorrow',
+    _ => format.formatMediumDate(date),
+  };
+  return '$label at $time';
+}
+
+/// Settings row: an on/off switch with the latest backup underneath.
+class WorkspaceBackupTile extends StatefulWidget {
+  @visibleForTesting
+  final BackupRequest? request;
+  const WorkspaceBackupTile({super.key, this.request});
+
+  @override
+  State<WorkspaceBackupTile> createState() => _WorkspaceBackupTileState();
+}
+
+class _WorkspaceBackupTileState extends State<WorkspaceBackupTile> {
+  BackupStatus? _status;
   String? _error;
-  bool _loading = true;
+  bool _busy = true;
+
+  BackupRequest get _request => widget.request ?? _invoke;
 
   @override
   void initState() {
     super.initState();
-    _load('status');
+    _run('status');
   }
 
-  Future<Map<String, dynamic>> _request(String action) async {
-    final body = <String, dynamic>{'action': action};
-    if (action == 'enable') {
-      final owner = SaasService.userId;
-      if (owner == null) {
-        throw const FormatException('Reconnect Google and try again.');
-      }
-      // The server uses the Google connection it holds; a token still waiting
-      // to be handed over is sent along.
-      final pending = await GoogleTokenStore.readPendingRefreshToken(owner);
-      if (owner != SaasService.userId) {
-        throw const FormatException('Reconnect Google and try again.');
-      }
-      if (pending != null) body['refresh_token'] = pending;
-    }
-    final response = await SaasService.client.functions
-        .invoke('workspace-backups', body: body)
-        .timeout(const Duration(seconds: 45));
-    return Map<String, dynamic>.from(response.data as Map);
-  }
-
-  Future<void> _load(String action) async {
+  Future<void> _run(String action) async {
     setState(() {
-      _loading = true;
+      _busy = true;
       _error = null;
     });
     try {
-      var status = await _request(action);
-      if (action == 'enable') status = await _request('status');
+      final status = BackupStatus.fromJson(await _request(action));
       if (mounted) setState(() => _status = status);
-    } on FunctionException catch (error) {
-      final details = error.details;
-      if (mounted) {
-        setState(() => _error = details is Map && details['error'] is String
-            ? details['error'] as String
-            : 'Could not reach the backup service.');
-      }
-    } on FormatException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = 'Could not reach the backup service.');
-      }
+    } catch (error) {
+      if (mounted) setState(() => _error = backupErrorMessage(error));
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  String? _date(BuildContext context, String key) {
-    final value = _status?[key];
-    final date = value is String ? DateTime.tryParse(value)?.toLocal() : null;
-    if (date == null) return null;
-    final format = MaterialLocalizations.of(context);
-    final time = format.formatTimeOfDay(TimeOfDay.fromDateTime(date));
-    return '${format.formatMediumDate(date)} at $time';
+  String _subtitle(BuildContext context) {
+    final status = _status;
+    if (_busy && status == null) return 'Checking…';
+    if (_error != null && status == null) return _error!;
+    if (status == null || !status.enabled) {
+      return status?.workspaceChanged == true
+          ? 'Off since you switched workspace. Turn on to back up this one.'
+          : 'Off. Turn on to copy your data to Google Drive every week.';
+    }
+    if (_busy || status.running) return 'Backing up now…';
+    if (status.problem != null) return status.problem!;
+    final last = status.lastBackupAt;
+    return last == null
+        ? 'On. The first backup has not finished yet.'
+        : 'Last backup ${_when(context, last)}';
   }
 
   @override
   Widget build(BuildContext context) {
-    final enabled = _status?['enabled'] == true;
-    final last = _date(context, 'last_backup_at');
-    final next = _date(context, 'next_backup_at');
-    final problem = _status?['last_error'] as String?;
-    final fileId = _status?['last_file_id'] as String?;
-    return AlertDialog(
+    final status = _status;
+    final enabled = status?.enabled == true;
+    final attention = _error != null || (enabled && status?.problem != null);
+    return ListTile(
+      leading: Icon(
+          attention
+              ? CupertinoIcons.exclamationmark_triangle
+              : Icons.backup_outlined,
+          color: attention ? AppTheme.errorColor : null),
       title: const Text('Automatic backups'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Refresh the Backup spreadsheet in My Drive with your latest '
-            'workspace data every seven days, even when the app is closed.',
-          ),
-          if (_loading) ...[
-            const SizedBox(height: 12),
-            const LinearProgressIndicator(),
-          ],
-          if (enabled && last == null) const Text('First backup pending'),
-          if (last != null) Text('Last backup $last'),
-          if (fileId != null)
-            TextButton(
-              onPressed: () => launchUrl(
-                Uri.https('docs.google.com', '/spreadsheets/d/$fileId/edit'),
-              ),
-              child: const Text('Open Backup'),
-            ),
-          if (last != null && next != null && problem == null)
-            Text('Next backup due $next'),
-          if (problem != null) Text(problem),
-          if (_error != null) Text(_error!),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-        if (enabled && problem != null)
-          TextButton(
-            onPressed: _loading ? null : () => _load('enable'),
-            child: const Text('Update Google connection'),
-          ),
-        TextButton(
-          onPressed: _loading
+      subtitle: Text(_subtitle(context),
+          style:
+              attention ? const TextStyle(color: AppTheme.errorColor) : null),
+      trailing: Switch.adaptive(
+          value: enabled,
+          onChanged: _busy || status == null
               ? null
-              : () => _load(_status == null
-                  ? 'status'
-                  : enabled
-                      ? 'disable'
-                      : 'enable'),
-          child: Text(_status == null
-              ? 'Retry'
-              : enabled
-                  ? 'Disable'
-                  : 'Enable'),
-        ),
-      ],
+              : (on) => _run(on ? 'enable' : 'disable')),
+      onTap: status == null
+          ? (_busy ? null : () => _run('status'))
+          : () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (_) => _BackupSheet(
+                  status: status,
+                  error: _error,
+                  run: (action) async {
+                    await _run(action);
+                    return (_status, _error);
+                  })),
+    );
+  }
+}
+
+/// Details and actions: what is backed up, when, and a way to back up now.
+class _BackupSheet extends StatefulWidget {
+  final BackupStatus status;
+  final String? error;
+  final Future<(BackupStatus?, String?)> Function(String action) run;
+  const _BackupSheet(
+      {required this.status, required this.error, required this.run});
+
+  @override
+  State<_BackupSheet> createState() => _BackupSheetState();
+}
+
+class _BackupSheetState extends State<_BackupSheet> {
+  late BackupStatus _status = widget.status;
+  late String? _error = widget.error;
+  bool _busy = false;
+
+  Future<void> _do(String action) async {
+    setState(() => _busy = true);
+    final (status, error) = await widget.run(action);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _status = status ?? _status;
+      _error = error;
+    });
+  }
+
+  Widget _fact(IconData icon, String label, String value, {Color? color}) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, size: 18, color: color ?? AppTheme.secondaryTextColor),
+          const SizedBox(width: 12),
+          SizedBox(
+              width: 96,
+              child: Text(label,
+                  style: const TextStyle(color: AppTheme.secondaryTextColor))),
+          Expanded(
+              child: Text(value,
+                  style: TextStyle(fontWeight: FontWeight.w600, color: color))),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final status = _status;
+    final enabled = status.enabled;
+    final running = _busy || status.running;
+    final last = status.lastBackupAt;
+    final next = status.nextBackupAt;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('Automatic backups',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          const Text(
+              'Once a week, Bedspace copies every tab of your workspace into a '
+              'spreadsheet named "Backup" in your Google Drive. It runs on our '
+              'server, so the app can be closed. Each backup replaces the '
+              'previous one; the link stays the same.',
+              style:
+                  TextStyle(color: AppTheme.secondaryTextColor, height: 1.5)),
+          const SizedBox(height: 16),
+          SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Back up every week'),
+              value: enabled,
+              onChanged:
+                  running ? null : (on) => _do(on ? 'enable' : 'disable')),
+          const Divider(),
+          if (enabled) ...[
+            _fact(
+                CupertinoIcons.checkmark_circle,
+                'Last backup',
+                running
+                    ? 'Backing up now…'
+                    : last == null
+                        ? 'Not yet'
+                        : _when(context, last)),
+            if (next != null && last != null)
+              _fact(
+                  CupertinoIcons.calendar, 'Next backup', _when(context, next)),
+          ],
+          if (status.problem != null && enabled && !running)
+            _fact(CupertinoIcons.exclamationmark_triangle, 'Problem',
+                status.problem!,
+                color: AppTheme.errorColor),
+          if (_error != null)
+            _fact(CupertinoIcons.exclamationmark_triangle, 'Problem', _error!,
+                color: AppTheme.errorColor),
+          if (running) ...[
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(minHeight: 2),
+          ],
+          const SizedBox(height: 16),
+          if (enabled)
+            FilledButton.icon(
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                onPressed: running ? null : () => _do('backup_now'),
+                icon: const Icon(CupertinoIcons.cloud_upload, size: 18),
+                label: Text(running ? 'Backing up…' : 'Back up now')),
+          if (status.fileId != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+                onPressed: () => launchUrl(Uri.https('docs.google.com',
+                    '/spreadsheets/d/${status.fileId}/edit')),
+                icon: const Icon(CupertinoIcons.table, size: 18),
+                label: const Text('Open Backup spreadsheet')),
+          ],
+          const SizedBox(height: 12),
+          const Text('To restore, use Download and restore data in Settings.',
+              style:
+                  TextStyle(color: AppTheme.secondaryTextColor, fontSize: 12)),
+        ]),
+      ),
     );
   }
 }

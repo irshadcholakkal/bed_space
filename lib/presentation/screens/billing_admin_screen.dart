@@ -263,7 +263,7 @@ class _BillingAdminScreenState extends State<BillingAdminScreen> {
               style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
           const SizedBox(height: 12),
           const Text(
-              'Verified Paymob payments update access automatically. Record bank/cash payments manually only after checking payment proof.'),
+              'Stripe subscription payments update access automatically. Record bank/cash payments manually only after checking payment proof.'),
           const SizedBox(height: 20),
           Wrap(
               spacing: 16,

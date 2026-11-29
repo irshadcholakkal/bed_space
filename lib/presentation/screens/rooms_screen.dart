@@ -12,11 +12,15 @@ import '../blocs/room/room_bloc.dart';
 import '../theme/app_theme.dart';
 import 'buildings_management_screen.dart';
 import '../widgets/add_room_dialog.dart';
+import '../widgets/available_space_card.dart';
 import 'tenants_management_screen.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
 
 enum _RoomFilter { all, available, unavailable, full, noBeds, rooms, subrooms }
+
+/// Bed types offered in the Available view.
+enum _BedKind { any, lower, upper, unit }
 
 /// Orders "Room 2" before "Room 10" by comparing digit runs as numbers.
 @visibleForTesting
@@ -57,6 +61,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
           .firstOrNull ??
       _RoomFilter.all;
   final _expandedRooms = <String>{};
+  _BedKind _bedKind = _BedKind.any;
 
   Widget _statusPill(String label, Color color) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -419,8 +424,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
               bool matches(RoomModel room, _RoomFilter filter) =>
                   switch (filter) {
                     _RoomFilter.all => true,
-                    _RoomFilter.available =>
-                      room.isAvailable(state.rooms) && vacant(room) > 0,
+                    _RoomFilter.available => !room.isFlat &&
+                        room.isAvailable(state.rooms) &&
+                        vacant(room) > 0,
                     _RoomFilter.unavailable => !room.isAvailable(state.rooms),
                     _RoomFilter.full => room.isAvailable(state.rooms) &&
                         beds(room).isNotEmpty &&
@@ -458,6 +464,34 @@ class _RoomsScreenState extends State<RoomsScreen> {
               for (final room in cards) {
                 groups.putIfAbsent(building(room), () => []).add(room);
               }
+              final availableMode = _filter == _RoomFilter.available;
+              bool kindMatches(RoomModel room, BedModel bed) =>
+                  switch (_bedKind) {
+                    _BedKind.any => true,
+                    _BedKind.unit => room.isWholeUnit,
+                    _BedKind.lower =>
+                      !room.isWholeUnit && bed.bedType == BedType.lower,
+                    _BedKind.upper =>
+                      !room.isWholeUnit && bed.bedType == BedType.upper,
+                  };
+              List<BedModel> freeIn(RoomModel room) =>
+                  room.isFlat || !room.isAvailable(state.rooms)
+                      ? const []
+                      : ownBeds(room)
+                          .where((bed) => free(bed) && kindMatches(room, bed))
+                          .toList();
+              final spaces = availableMode
+                  ? candidates.where((room) => freeIn(room).isNotEmpty).toList()
+                  : <RoomModel>[];
+              final freeCount =
+                  spaces.fold<int>(0, (sum, room) => sum + freeIn(room).length);
+              final spaceGroups = <String, List<RoomModel>>{};
+              for (final room in spaces) {
+                spaceGroups.putIfAbsent(building(room), () => []).add(room);
+              }
+              final buildingsById = {
+                for (final b in state.buildings) b.buildingId: b
+              };
               final labels = <_RoomFilter, String>{
                 _RoomFilter.all: 'All',
                 _RoomFilter.available: 'Available',
@@ -535,8 +569,38 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                     shape: const StadiumBorder(),
                                     side: const BorderSide(color: _line))),
                         ])),
+                    if (availableMode) ...[
+                      const SizedBox(height: 8),
+                      Wrap(spacing: 0, runSpacing: 8, children: [
+                        for (final (kind, label) in const [
+                          (_BedKind.any, 'Any'),
+                          (_BedKind.lower, 'Lower bed'),
+                          (_BedKind.upper, 'Upper bed'),
+                          (_BedKind.unit, 'Whole unit'),
+                        ])
+                          Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: FilterChip(
+                                  label: Text(label),
+                                  selected: _bedKind == kind,
+                                  onSelected: (_) =>
+                                      setState(() => _bedKind = kind),
+                                  showCheckmark: true,
+                                  visualDensity: VisualDensity.compact,
+                                  backgroundColor: Colors.white,
+                                  selectedColor: AppTheme.secondaryColor
+                                      .withValues(alpha: .12),
+                                  labelStyle: const TextStyle(
+                                      fontSize: 13, color: _ink),
+                                  shape: const StadiumBorder(),
+                                  side: const BorderSide(color: _line))),
+                      ]),
+                    ],
                     const SizedBox(height: 10),
-                    Text('${filtered.length} of ${candidates.length} spaces',
+                    Text(
+                        availableMode
+                            ? '${spaces.length} ${spaces.length == 1 ? 'space' : 'spaces'} · $freeCount free to rent now'
+                            : '${filtered.length} of ${candidates.length} spaces',
                         style: const TextStyle(color: _muted, fontSize: 12)),
                   ]);
 
@@ -575,6 +639,41 @@ class _RoomsScreenState extends State<RoomsScreen> {
                             : 'Reset filters')),
                   ]));
 
+              final emptyAvailable = Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: Column(children: [
+                    const Icon(CupertinoIcons.bed_double,
+                        size: 40, color: _muted),
+                    const SizedBox(height: 16),
+                    Text(
+                        query.isNotEmpty || _bedKind != _BedKind.any
+                            ? 'Nothing free matches'
+                            : 'Everything is rented',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.w500)),
+                    const SizedBox(height: 8),
+                    Text(
+                        query.isNotEmpty || _bedKind != _BedKind.any
+                            ? 'Try another search or bed type.'
+                            : 'No beds or units are free right now. Booked beds are listed under Bookings.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: _muted, height: 1.6)),
+                    TextButton(
+                        onPressed: () => setState(() {
+                              if (query.isNotEmpty ||
+                                  _bedKind != _BedKind.any) {
+                                _search.clear();
+                                _bedKind = _BedKind.any;
+                              } else {
+                                _filter = _RoomFilter.all;
+                              }
+                            }),
+                        child: Text(query.isNotEmpty || _bedKind != _BedKind.any
+                            ? 'Clear filters'
+                            : 'Show all rooms')),
+                  ]));
+
               return Column(children: [
                 if (state.isLoading)
                   const LinearProgressIndicator(minHeight: 2),
@@ -596,47 +695,103 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                   96),
                               children: [
                                 header,
-                                if (filtered.isEmpty) empty,
-                                for (final group in groups.entries) ...[
-                                  Padding(
-                                    padding:
-                                        const EdgeInsets.fromLTRB(2, 24, 2, 10),
-                                    child: Row(children: [
-                                      const Icon(CupertinoIcons.building_2_fill,
-                                          size: 16, color: _muted),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                          child: Text(group.key,
-                                              style: const TextStyle(
-                                                  fontSize: 15,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: _ink))),
-                                      const SizedBox(width: 8),
-                                      Flexible(
-                                          child: Text(
-                                              '${group.value.length} ${group.value.length == 1 ? 'space' : 'spaces'} · ${group.value.fold<int>(0, (sum, room) => sum + (room.isAvailable(state.rooms) ? vacant(room) : 0))} vacant',
-                                              textAlign: TextAlign.end,
-                                              style: const TextStyle(
-                                                  color: _muted,
-                                                  fontSize: 12))),
-                                    ]),
-                                  ),
-                                  Wrap(spacing: 12, runSpacing: 12, children: [
-                                    for (final room in group.value)
-                                      SizedBox(
-                                          width: cardWidth,
-                                          child: _roomCard(context, room, state,
-                                              beds, vacant,
-                                              children: filtered
-                                                  .where((child) =>
-                                                      room.roomId != null &&
-                                                      child.parentRoomId ==
-                                                          room.roomId &&
-                                                      child.buildingId ==
-                                                          room.buildingId)
-                                                  .toList())),
-                                  ]),
-                                ],
+                                if (availableMode && spaces.isEmpty)
+                                  emptyAvailable,
+                                if (availableMode)
+                                  for (final group in spaceGroups.entries) ...[
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          2, 24, 2, 10),
+                                      child: Row(children: [
+                                        const Icon(
+                                            CupertinoIcons.building_2_fill,
+                                            size: 16,
+                                            color: _muted),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                            child: Text(group.key,
+                                                style: const TextStyle(
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: _ink))),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                            child: Text(
+                                                '${group.value.fold<int>(0, (sum, room) => sum + freeIn(room).length)} free',
+                                                textAlign: TextAlign.end,
+                                                style: const TextStyle(
+                                                    color: _muted,
+                                                    fontSize: 12))),
+                                      ]),
+                                    ),
+                                    Wrap(
+                                        spacing: 12,
+                                        runSpacing: 12,
+                                        children: [
+                                          for (final room in group.value)
+                                            SizedBox(
+                                                width: cardWidth,
+                                                child: AvailableSpaceCard(
+                                                    room: room,
+                                                    rooms: state.rooms,
+                                                    freeBeds: freeIn(room),
+                                                    allBeds: ownBeds(room),
+                                                    buildingName: group.key,
+                                                    buildingAddress:
+                                                        buildingsById[room
+                                                                    .buildingId]
+                                                                ?.address ??
+                                                            '')),
+                                        ]),
+                                  ],
+                                if (!availableMode && filtered.isEmpty) empty,
+                                if (!availableMode)
+                                  for (final group in groups.entries) ...[
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          2, 24, 2, 10),
+                                      child: Row(children: [
+                                        const Icon(
+                                            CupertinoIcons.building_2_fill,
+                                            size: 16,
+                                            color: _muted),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                            child: Text(group.key,
+                                                style: const TextStyle(
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: _ink))),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                            child: Text(
+                                                '${group.value.length} ${group.value.length == 1 ? 'space' : 'spaces'} · ${group.value.fold<int>(0, (sum, room) => sum + (room.isAvailable(state.rooms) ? vacant(room) : 0))} vacant',
+                                                textAlign: TextAlign.end,
+                                                style: const TextStyle(
+                                                    color: _muted,
+                                                    fontSize: 12))),
+                                      ]),
+                                    ),
+                                    Wrap(
+                                        spacing: 12,
+                                        runSpacing: 12,
+                                        children: [
+                                          for (final room in group.value)
+                                            SizedBox(
+                                                width: cardWidth,
+                                                child: _roomCard(context, room,
+                                                    state, beds, vacant,
+                                                    children: filtered
+                                                        .where((child) =>
+                                                            room.roomId !=
+                                                                null &&
+                                                            child.parentRoomId ==
+                                                                room.roomId &&
+                                                            child.buildingId ==
+                                                                room.buildingId)
+                                                        .toList())),
+                                        ]),
+                                  ],
                               ]);
                         }))),
               ]);

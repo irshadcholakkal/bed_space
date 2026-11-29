@@ -37,8 +37,29 @@ class AccountAccess {
   final DateTime serverNow, accessUntil, trialEndsAt;
   final DateTime? paidUntil;
   final String? billingCycle;
+
+  /// Stripe subscription status (active, trialing, past_due, canceled, …),
+  /// or null when the owner never subscribed.
+  final String? subscriptionStatus;
+  final bool cancelAtPeriodEnd;
+
+  /// True once the owner has a Stripe customer, so the portal can open.
+  final bool canManageBilling;
+
+  /// Subscribed and Stripe is still collecting payments.
+  bool get subscribed => const [
+        'active',
+        'trialing',
+        'past_due',
+        'incomplete',
+        'unpaid'
+      ].contains(subscriptionStatus);
+
   AccountAccess.fromJson(Map<String, dynamic> json)
       : billingCycle = json['billing_cycle'] as String?,
+        subscriptionStatus = json['subscription_status'] as String?,
+        cancelAtPeriodEnd = json['cancel_at_period_end'] == true,
+        canManageBilling = json['can_manage_billing'] == true,
         allowed = json['allowed'] == true,
         suspended = json['suspended'] == true,
         serverNow = DateTime.parse(json['server_now'] as String),

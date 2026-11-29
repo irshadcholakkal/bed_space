@@ -53,8 +53,8 @@ void main() {
     expect(find.text('Protected workspace'), findsNothing);
     expect(find.text('Your workspace is paused.'), findsOneWidget);
     status = access(true, remainingSeconds: 100);
-    await tester.ensureVisible(find.text('Already paid? Check payment status'));
-    await tester.tap(find.text('Already paid? Check payment status'));
+    await tester.ensureVisible(find.text('Already paid? Check status'));
+    await tester.tap(find.text('Already paid? Check status'));
     await tester.pumpAndSettle();
     expect(find.text('Protected workspace'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());

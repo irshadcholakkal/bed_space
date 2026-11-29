@@ -1,7 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { database, required } from "../_shared/backend.ts";
-import { refreshGoogleAccess } from "../_shared/google-session.mjs";
-import { ownerRefreshToken } from "../_shared/google-vault-store.ts";
+import { renewGoogleAccess } from "../_shared/google-vault.mjs";
+import { googleVault } from "../_shared/google-vault-store.ts";
+import { backupStatus, isRunning, runBackup } from "./backup-runner.mjs";
 
 import {
   counts,
@@ -13,69 +14,40 @@ import {
   refreshBackup,
   replaceTabs,
 } from "./workbook.ts";
-const week = 7 * 24 * 60 * 60 * 1000;
 
 type Binding = { spreadsheet_id: string; google_email: string };
 type Backup = Binding & {
   due_at: string;
-  encrypted_refresh_token: string;
+  dispatched_at: string | null;
   last_backup_at: string | null;
   last_file_id: string | null;
   last_error: string | null;
 };
 
+const encoder = new TextEncoder();
+
 function scope(table: string, column: string, id: string) {
   return `${table}?${new URLSearchParams({ [column]: `eq.${id}` })}`;
 }
 
-function update(path: string, body: object, method = "PATCH") {
-  return database(path, { method, body: JSON.stringify(body) });
+function update(path: string, body: object) {
+  return database(path, { method: "PATCH", body: JSON.stringify(body) });
 }
 
-function decode(value: string) {
-  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
-}
-
-async function tokenKey() {
-  const bytes = decode(required("BACKUP_TOKEN_KEY"));
-  if (bytes.length !== 32) throw new Error("Invalid backup encryption key");
-  return await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, [
-    "encrypt",
-    "decrypt",
-  ]);
-}
-
-const encoder = new TextEncoder();
-
-async function encrypt(token: string, owner: string) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encrypted = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(owner) },
-    await tokenKey(),
-    encoder.encode(token),
-  );
-  return [iv, new Uint8Array(encrypted)].map((bytes) =>
-    btoa(String.fromCharCode(...bytes))
-  ).join(".");
-}
-
-async function decrypt(value: string, owner: string) {
-  const [iv, encrypted] = value.split(".");
-  const clear = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: decode(iv), additionalData: encoder.encode(owner) },
-    await tokenKey(),
-    decode(encrypted),
-  );
-  return new TextDecoder().decode(clear);
-}
-
-function access(token: string, email: string) {
-  return refreshGoogleAccess({
-    refreshToken: token,
+/// Google access for the owner from the shared server vault. A refresh token
+/// handed over right after Google consent is validated and saved first.
+async function googleAccess(owner: string, email: string, supplied?: string) {
+  const { access_token } = await renewGoogleAccess({
+    owner,
     email,
+    refreshToken: supplied,
+    key: await googleVault.key(),
+    load: googleVault.load,
+    save: googleVault.save,
     clientId: required("GOOGLE_OAUTH_CLIENT_ID"),
     clientSecret: required("GOOGLE_OAUTH_CLIENT_SECRET"),
   });
+  return access_token as string;
 }
 
 async function binding(owner: string): Promise<Binding | undefined> {
@@ -83,59 +55,40 @@ async function binding(owner: string): Promise<Binding | undefined> {
   return result;
 }
 
-function matches(backup?: Backup, current?: Binding) {
-  return !!backup && !!current &&
-    backup.spreadsheet_id === current.spreadsheet_id &&
-    backup.google_email === current.google_email;
+/// Mark the row as running (so the scheduler leaves it alone), copy once,
+/// and record the outcome on the row.
+async function backUp(owner: string, backup: Backup, supplied?: string) {
+  const path = scope("workspace_backups", "owner_id", owner);
+  const startedAt = new Date().toISOString();
+  await update(path, { dispatched_at: startedAt });
+  return await runBackup({
+    backup,
+    getAccess: (email: string) => googleAccess(owner, email, supplied),
+    copy: (token: string) =>
+      refreshBackup(owner, backup.spreadsheet_id, token),
+    save: (fields: object) => update(path, fields),
+  });
 }
 
-async function run(owner: string, dispatchedAt: string) {
+/// Scheduled run, dispatched by pg_cron for a row whose week is up.
+async function scheduled(owner: string, dispatchedAt: string) {
   const path = scope("workspace_backups", "owner_id", owner) + "&" +
     new URLSearchParams({ dispatched_at: `eq.${dispatchedAt}` });
   const [backup]: Backup[] = await database(path);
-  if (!backup) return;
-  if (!matches(backup, await binding(owner))) {
+  if (!backup) return { ok: true };
+  const current = await binding(owner);
+  if (!backupStatus(backup, current).enabled) {
+    // The owner switched workspace; stop backing up the old one.
     await database(path, { method: "DELETE" });
-    return;
+    return { ok: true };
   }
-
-  let tokens;
-  try {
-    tokens = await access(
-      await decrypt(backup.encrypted_refresh_token, owner),
-      backup.google_email,
-    );
-  } catch {
-    await update(path, {
-      last_error: "Reconnect Google and enable backups again in Settings.",
-    });
-    throw new Error("Backup Google connection failed");
-  }
-  if (tokens.refresh_token) {
-    await update(path, {
-      encrypted_refresh_token: await encrypt(tokens.refresh_token, owner),
-    });
-  }
-  try {
-    const file = await refreshBackup(
-      owner,
-      backup.spreadsheet_id,
-      tokens.access_token,
-    );
-    const finished = Date.now();
-    await update(path, {
-      last_backup_at: new Date(finished).toISOString(),
-      last_file_id: file,
-      last_error: null,
-      due_at: new Date(finished + week).toISOString(),
-      dispatched_at: null,
-    });
-  } catch {
-    await update(path, {
-      last_error: "Google Drive backup failed. The scheduler will retry.",
-    });
-    throw new Error("Backup copy failed");
-  }
+  return await runBackup({
+    backup,
+    getAccess: (email: string) => googleAccess(owner, email),
+    copy: (token: string) =>
+      refreshBackup(owner, backup.spreadsheet_id, token),
+    save: (fields: object) => update(path, fields),
+  });
 }
 
 Deno.serve(async (request) => {
@@ -172,8 +125,9 @@ Deno.serve(async (request) => {
       ) {
         return reply({ error: "Invalid scheduled backup" }, 400);
       }
-      await run(owner_id, dispatched_at);
-      return reply({ ok: true });
+      const result = await scheduled(owner_id, dispatched_at);
+      // A failed run is recorded on the row; the status code shows in logs.
+      return reply({ ok: result.ok }, result.ok ? 200 : 502);
     }
 
     const auth = await fetch(`${required("SUPABASE_URL")}/auth/v1/user`, {
@@ -242,71 +196,54 @@ Deno.serve(async (request) => {
       return reply({ restored: true });
     }
 
-    const [backup]: Backup[] = await database(path);
+    const [existing]: Backup[] = await database(path);
     if (input.action === "status") {
-      if (!matches(backup, current)) return reply({ enabled: false });
-      return reply({
-        enabled: true,
-        next_backup_at: backup.due_at,
-        last_backup_at: backup.last_backup_at,
-        last_error: backup.last_error,
-        last_file_id: backup.last_file_id,
-      });
+      return reply(backupStatus(existing, current));
     }
-    if (input.action !== "enable") {
+    if (input.action !== "enable" && input.action !== "backup_now") {
       return reply({ error: "Unknown action" }, 400);
     }
     if (!current) return reply({ error: "Connect your workspace first." }, 409);
-    // Older app versions send the token; current ones rely on the vault.
-    let refreshToken: string;
-    if (input.refresh_token === undefined) {
-      try {
-        refreshToken = await ownerRefreshToken(user.id);
-      } catch {
-        return reply({ error: "Reconnect Google and try again." }, 409);
-      }
-    } else if (
-      typeof input.refresh_token !== "string" || !input.refresh_token ||
-      input.refresh_token.length > 4096
+
+    const supplied = input.refresh_token;
+    if (
+      supplied !== undefined &&
+      (typeof supplied !== "string" || !supplied || supplied.length > 4096)
     ) {
       return reply({ error: "Reconnect Google and try again." }, 400);
-    } else {
-      refreshToken = input.refresh_token;
     }
 
-    let tokens;
-    try {
-      tokens = await access(refreshToken, current.google_email);
-    } catch {
-      return reply({ error: "Reconnect Google and try again." }, 409);
-    }
-    const encrypted = await encrypt(
-      tokens.refresh_token ?? refreshToken,
-      user.id,
-    );
-    if (matches(backup, current)) {
-      await update(path, {
-        encrypted_refresh_token: encrypted,
+    let backup = backupStatus(existing, current).enabled ? existing : undefined;
+    if (!backup) {
+      if (input.action === "backup_now") {
+        return reply({ error: "Turn on automatic backups first." }, 409);
+      }
+      // Turning backups on (or on again after switching workspace).
+      const row = {
+        owner_id: user.id,
+        spreadsheet_id: current.spreadsheet_id,
+        google_email: current.google_email,
+        due_at: new Date().toISOString(),
+        dispatched_at: null,
+        last_backup_at: null,
+        last_file_id: null,
         last_error: null,
-      });
-    } else {
-      await database("workspace_backups", {
+      };
+      await database("workspace_backups?on_conflict=owner_id", {
         method: "POST",
         headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({
-          owner_id: user.id,
-          spreadsheet_id: current.spreadsheet_id,
-          google_email: current.google_email,
-          encrypted_refresh_token: encrypted,
-          due_at: new Date().toISOString(),
-          dispatched_at: null,
-          last_backup_at: null,
-          last_file_id: null,
-          last_error: null,
-        }),
+        body: JSON.stringify(row),
       });
+      backup = row;
+    } else if (isRunning(backup)) {
+      return reply(backupStatus(backup, current));
     }
-    return reply({ enabled: true });
+
+    // Run now, so the owner sees the first backup (or the reason it failed)
+    // straight away instead of waiting for the scheduler.
+    const result = await backUp(user.id, backup, supplied);
+    const [saved]: Backup[] = await database(path);
+    return reply({ ...backupStatus(saved, current), ran: result.ok });
   } catch (error) {
     if (error instanceof RecoveryError) {
       return reply({ error: error.message }, 422);

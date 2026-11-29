@@ -28,7 +28,10 @@ type Sheet = {
 const tabNames = Object.keys(headers) as Tab[];
 const firstHeader = (tab: Tab) => headers[tab].split(" ")[0];
 
-export class RecoveryError extends Error {}
+export class RecoveryError extends Error {
+  // Written for people; the backup runner shows it as is.
+  readonly readable = true;
+}
 
 async function google<T>(url: string, token: string, body?: object) {
   const response = await fetch(url, {

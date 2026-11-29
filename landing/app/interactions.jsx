@@ -59,8 +59,8 @@ export function Workflows() {
 
 const plans = [
   ['Settle in', 'AED 0', 'for your first month', 'Get to know your new workspace.', ['One calendar month free', 'Buildings, rooms, beds and tenants', 'Rent and expense tracking', 'Connect your Google account', 'Invoice and receipt PDFs'], 'Start free trial', 'monthly'],
-  ['Monthly', 'AED 50', '/month + other charges', 'A little flexibility for your business.', ['Full workspace after your trial', 'Customer-owned Google Sheets', 'Private Google Drive folder', 'Invoices and receipts', 'Renew with a confirmed payment'], 'Choose monthly', 'monthly'],
-  ['Annual', 'AED 540', '/year + other charges', 'AED 45/month equivalent. Save AED 60/year.', ['Everything in monthly', '10% off the annual base price', 'One calendar year of paid access', 'Your existing Google storage', 'The same complete workspace'], 'Choose annual', 'annual'],
+  ['Monthly', 'AED 50', '/month + VAT', 'A little flexibility for your business.', ['Full workspace after your trial', 'Customer-owned Google Sheets', 'Private Google Drive folder', 'Invoices and receipts', 'Renews automatically, cancel any time'], 'Choose monthly', 'monthly'],
+  ['Annual', 'AED 540', '/year + VAT', 'AED 45/month equivalent. Save AED 60/year.', ['Everything in monthly', '10% off the annual base price', 'One calendar year of paid access', 'Your existing Google storage', 'The same complete workspace'], 'Choose annual', 'annual'],
 ];
 export function Pricing() {
   const [annual, setAnnual] = useState(false);

@@ -8,9 +8,9 @@ records. Follow [SaaS setup](docs/SAAS_SETUP.md) to apply the account schema and
 configure the public build variables. The backend migration described in
 `ARCHITECTURE.md` remains planned; the accommodation API is still client-side.
 
-Membership: one calendar month free, then AED 50/month + other charges, or AED
-540/year + other charges. [Paymob setup](docs/PAYMOB_SETUP.md) documents the
-subscription migration, server-only keys, test checkout and webhook endpoints.
+Membership: one calendar month free, then a Stripe subscription at AED 50/month
+or AED 540/year. [Stripe setup](docs/STRIPE_SETUP.md) documents the migration,
+secrets, webhook and local testing.
 
 ## Installable web app (PWA)
 

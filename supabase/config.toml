@@ -15,3 +15,11 @@ verify_jwt = false
 
 [functions.workspace-backups]
 verify_jwt = false
+
+[functions.stripe-billing]
+verify_jwt = false
+# The handler validates the user's JWT through Supabase Auth.
+
+[functions.stripe-webhook]
+verify_jwt = false
+# Stripe calls are authenticated by the Stripe-Signature header, not a user session.

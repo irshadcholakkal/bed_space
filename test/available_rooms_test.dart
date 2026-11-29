@@ -114,6 +114,26 @@ void main() {
     await bloc.close();
   });
 
+  Future<void> pumpAvailable(WidgetTester tester,
+      {Size size = const Size(390, 844), double textScale = 1}) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bloc = _Bloc();
+    addTearDown(bloc.close);
+    await tester.pumpWidget(BlocProvider<ManagementBloc>.value(
+        value: bloc,
+        child: MaterialApp(
+            theme: AppTheme.theme,
+            builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(textScale)),
+                child: child!),
+            home: const RoomsScreen(filter: 'available'))));
+    await tester.pumpAndSettle();
+  }
+
   for (final (size, textScale) in const [
     (Size(320, 640), 1.0),
     (Size(390, 844), 1.0),
@@ -122,41 +142,70 @@ void main() {
     (Size(320, 640), 1.5),
   ]) {
     testWidgets(
-        'rooms opened on "available" list every free room at $size, $textScale x text',
+        'available view lists every free bed with its actions at $size, $textScale x text',
         (tester) async {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final bloc = _Bloc();
-      addTearDown(bloc.close);
-      await tester.pumpWidget(BlocProvider<ManagementBloc>.value(
-          value: bloc,
-          child: MaterialApp(
-              theme: AppTheme.theme,
-              builder: (context, child) => MediaQuery(
-                  data: MediaQuery.of(context)
-                      .copyWith(textScaler: TextScaler.linear(textScale)),
-                  child: child!),
-              home: const RoomsScreen(filter: 'available'))));
-      await tester.pumpAndSettle();
+      await pumpAvailable(tester, size: size, textScale: textScale);
       expect(
           tester
               .widget<ChoiceChip>(
                   find.widgetWithText(ChoiceChip, 'Available (3)'))
               .selected,
           isTrue);
-      expect(find.text('3 of 8 spaces'), findsOneWidget);
+      expect(find.text('3 spaces · 4 free to rent now'), findsOneWidget);
+      // Full, reserved, occupied-by-tenant and closed spaces are left out.
+      for (final id in [
+        'full',
+        'reserved',
+        'stale',
+        'closed',
+        'closed-child'
+      ]) {
+        expect(find.byKey(ValueKey('available-room-$id')), findsNothing);
+      }
       final scrollable = find.byType(Scrollable).first;
       await tester.scrollUntilVisible(
-          find.byKey(const ValueKey('room-card-marina')), 200,
+          find.byKey(const ValueKey('free-bed-marina')), 200,
           scrollable: scrollable);
       expect(find.text('Room 201'), findsOneWidget);
-      expect(find.byKey(const ValueKey('room-card-full')), findsNothing);
-      expect(find.byKey(const ValueKey('room-card-closed')), findsNothing);
+      for (final button
+          in find.widgetWithText(FilledButton, 'Add tenant').evaluate()) {
+        expect(tester.getSize(find.byWidget(button.widget)).height,
+            greaterThanOrEqualTo(48));
+      }
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('bed type filter and empty state lead back to free beds',
+      (tester) async {
+    await pumpAvailable(tester);
+    expect(find.text('Lower bed 1'), findsWidgets);
+    expect(find.text('AED 500'), findsWidgets);
+
+    await tester.tap(find.text('Upper bed'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 spaces · 2 free to rent now'), findsOneWidget);
+    expect(find.text('Lower bed 1'), findsNothing);
+
+    await tester.tap(find.text('Whole unit'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nothing free matches'), findsOneWidget);
+    await tester.tap(find.text('Clear filters'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 spaces · 4 free to rent now'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Add tenant opens the form for that exact bed', (tester) async {
+    await pumpAvailable(tester);
+    await tester.tap(find.widgetWithText(FilledButton, 'Add tenant').first);
+    await tester.pumpAndSettle();
+    final dropdowns = tester.widgetList<DropdownButtonFormField<String>>(
+        find.byType(DropdownButtonFormField<String>));
+    expect(dropdowns.map((field) => field.initialValue),
+        containsAll(['a', 'main']));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('an unknown filter in the link falls back to all rooms',
       (tester) async {

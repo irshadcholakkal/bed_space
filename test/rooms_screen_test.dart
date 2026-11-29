@@ -114,10 +114,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Room 101 / Subroom A'), findsOneWidget);
       expect(find.text('Room 101'), findsNothing);
-      expect(find.text('1 / 1 beds available'), findsOneWidget);
+      expect(find.text('1 bed free'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'Marina');
       await tester.pumpAndSettle();
-      expect(find.text('No matching rooms'), findsOneWidget);
+      expect(find.text('Nothing free matches'), findsOneWidget);
       await tester.ensureVisible(find.text('Full (1)'));
       await tester.tap(find.text('Full (1)'));
       await tester.pumpAndSettle();

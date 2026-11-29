@@ -293,7 +293,7 @@ class _LandingScreenState extends State<LandingScreen> {
                                 'Start your 1-month free trial', () => _open()),
                             delay: 250),
                         const SizedBox(height: 16),
-                        _reveal(const Text('Then AED 50/month + other charges.',
+                        _reveal(const Text('Then AED 50/month + VAT.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                                 color: Color(0xffb5bdbb), fontSize: 12))),
@@ -536,7 +536,7 @@ class _LandingScreenState extends State<LandingScreen> {
               width: width,
               title: 'Monthly',
               price: 'AED 50',
-              period: '/month + other charges',
+              period: '/month + VAT',
               description: 'A little flexibility for your business.',
               features: const [
                 'Full workspace after your trial',
@@ -552,7 +552,7 @@ class _LandingScreenState extends State<LandingScreen> {
               width: width,
               title: 'Annual',
               price: 'AED 540',
-              period: '/year + other charges',
+              period: '/year + VAT',
               description: 'AED 45/month equivalent. Save AED 60/year.',
               features: const [
                 'Everything in monthly',
@@ -859,7 +859,7 @@ const _featureData = [
 const _guideText = [
   'Create your Bedspace account and confirm your email. Your one-calendar-month trial begins at account creation. Connect the Google account that will own your accommodation spreadsheet and document folder. Then add your buildings, rooms, beds and tenants.\n\nYour workspace is an installable PWA: use Install app in Chrome or Add to Home Screen in Safari.',
   'Bedspace manages your customer profile and membership. Accommodation records live in your connected Google Sheet. Invoice and receipt copies can be saved to your private Google Drive folder.\n\nNew files are not automatically shared with the developer. Pausing your subscription does not delete your Google files. Temporary workspace copies are cached on your device.',
-  'Start with one calendar month free. Then renew at AED 50/month plus other charges, or AED 540/year plus other charges. The annual base price saves 10% compared with twelve monthly payments.\n\nOther charges are shown before payment. Your workspace pauses after trial or paid access expires. A verified Paymob payment reopens it. Renewals are customer-initiated; automatic card debits are not enabled.',
+  'Start with one calendar month free. Then subscribe at AED 50/month or AED 540/year, plus 5% VAT. The annual plan saves 10% compared with twelve monthly payments.\n\nPayments are processed by Stripe and renew automatically until you cancel, which you can do any time from your membership page. VAT is added at checkout and shown on your invoice. If you subscribe during your trial, the first payment is taken when the trial ends. Your workspace pauses if your membership ends; your Google files stay in your account.',
 ];
 TextStyle _serif(double size) => TextStyle(
     fontFamily: 'HedvigLetters',

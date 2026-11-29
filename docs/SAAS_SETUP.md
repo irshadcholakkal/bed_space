@@ -247,36 +247,48 @@ On a new project where both results are `null`, run
 is `null`, the account schema is incomplete. Inspect the existing schema
 before rerunning the accounts migration, which creates tables and policies.
 
-Once both tables exist, apply
-`supabase/migrations/202611230002_workspace_backups.sql` and deploy
-`supabase functions deploy workspace-backups --project-ref YOUR_PROJECT_REF`.
-The function uses the same `GOOGLE_OAUTH_CLIENT_ID` and
-`GOOGLE_OAUTH_CLIENT_SECRET` as Google session renewal. Keep the following
-additional values in Supabase Edge Function secrets.
+Once both tables exist, and the Google connection vault from
+`202611290001_google_connections.sql` is in place, apply in order:
 
-- `BACKUP_TOKEN_KEY` is a persistent random 32-byte key encoded as standard
-  Base64. Changing it requires owners to reconnect backups.
-- `BACKUP_CRON_SECRET` is a separate random secret shared with Supabase Vault.
+1. `supabase/migrations/202611230002_workspace_backups.sql`
+2. `supabase/migrations/202611300001_backups_use_google_vault.sql`
+
+Then deploy
+`supabase functions deploy workspace-backups --project-ref YOUR_PROJECT_REF`.
+
+Backups use the owner's Google connection in the shared vault, so the
+function needs the same `GOOGLE_OAUTH_CLIENT_ID`,
+`GOOGLE_OAUTH_CLIENT_SECRET` and `GOOGLE_TOKEN_KEY` as
+`refresh-google-session`. `BACKUP_TOKEN_KEY` is no longer used and can be
+deleted. For the weekly schedule, also set:
+
+- `BACKUP_CRON_SECRET`, a random secret shared with Supabase Vault.
 
 In Supabase Vault, create `workspace_backup_cron_secret` with the same value
 as `BACKUP_CRON_SECRET` and `workspace_backup_project_url` with the project URL.
 The migration schedules a check every 15 minutes. A failed copy is eligible
 for retry after an hour. Cron run history and the Edge Function logs are
-available in the Supabase dashboard.
+available in the Supabase dashboard. Without these Vault values, backups still
+run when an owner turns them on or taps **Back up now**, but not weekly.
 
-Owners can enable backups in **Settings > Automatic backups** after connecting
-their Google workspace. The first successful run creates a spreadsheet named
-**Backup** in My Drive. Subsequent runs replace its workspace tab values every
-seven days while keeping the same spreadsheet link. The job retries a failed
-run and leaves the previous snapshot available if the update fails.
+Owners turn backups on with the switch in **Settings > Automatic backups**
+after connecting their Google workspace. The first backup runs immediately
+and creates a spreadsheet named **Backup** in My Drive; the row then shows
+when it finished. Later runs replace its workspace tab values every seven
+days while keeping the same spreadsheet link. **Back up now** runs one at any
+time. A failed run leaves the previous snapshot in place, shows the reason in
+Settings, and is retried by the scheduler.
 
 **Settings > Download and restore data** offers readable CSV, Excel, PDF, and
-Word reports from the live Google Sheet. To keep an uploadable copy, choose
-**Download Backup recovery file** or **Download current data recovery file**.
-Recovery files use JSON and retain the data needed to restore relationships
-between records. Owners can upload a recovery file from their account or
-restore directly from the weekly Backup. They preview record counts and
-confirm before the app replaces the workspace tabs in one Sheets request.
+Word reports from the live Google Sheet, and **Download recovery file** for an
+uploadable JSON copy that keeps the links between records. Owners can restore
+from a recovery file made with their account, or directly from the weekly
+Backup. The app shows record counts now and after the restore, and replaces
+the workspace tabs in one Sheets request only after the owner confirms.
+
+All of this runs in the app with the owner's own Google access; it needs no
+Edge Function. (The `report`, `recovery_file`, `preview_restore` and
+`restore` actions of `workspace-backups` remain only for older app versions.)
 
 These workflows cover synced data in the seven app tabs, including links to
 room media. Separate Drive files and Supabase account or billing records are
