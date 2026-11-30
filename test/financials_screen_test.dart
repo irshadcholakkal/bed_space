@@ -6,6 +6,7 @@ import 'package:bed_space/data/models/payment_model.dart';
 import 'package:bed_space/data/models/tenant_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
 import 'package:bed_space/presentation/blocs/financial/financial_bloc.dart';
+import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
 import 'package:bed_space/presentation/screens/tenant_payments_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -61,8 +62,11 @@ void main() {
     tester.view.physicalSize = const Size(320, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(BlocProvider(
-      create: (_) => FinancialBloc(repository: _Repository()),
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider(create: (_) => FinancialBloc(repository: _Repository())),
+        BlocProvider(create: (_) => ManagementBloc(repository: _Repository())),
+      ],
       child: const MaterialApp(
         home: MediaQuery(
             data: MediaQueryData(

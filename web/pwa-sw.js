@@ -86,3 +86,38 @@ self.addEventListener('fetch', (event) => {
     return fetch(event.request);
   })());
 });
+
+// Push notifications: daily reminders sent by the push-notifications function.
+self.addEventListener('push', (event) => {
+  let message = {};
+  try {
+    message = event.data ? event.data.json() : {};
+  } catch (_) {
+    message = { body: event.data ? event.data.text() : '' };
+  }
+  const url = new URL(message.url || 'notifications', ROOT).href;
+  event.waitUntil(self.registration.showNotification(message.title || 'Bedspace', {
+    body: message.body || 'You have reminders waiting.',
+    icon: new URL('icons/Icon-192.png', ROOT).href,
+    badge: new URL('icons/Icon-maskable-192.png', ROOT).href,
+    tag: message.tag || 'bedspace',
+    renotify: true,
+    data: { url },
+  }));
+});
+
+// Tapping a notification opens the app (or the open tab) at its page.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = event.notification.data?.url || ROOT.href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if (new URL(client.url).origin !== ROOT.origin) continue;
+      await client.focus();
+      if ('navigate' in client) await client.navigate(url).catch(() => {});
+      return;
+    }
+    await self.clients.openWindow(url);
+  })());
+});

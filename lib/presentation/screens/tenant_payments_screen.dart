@@ -14,6 +14,7 @@ import '../widgets/form_sheet.dart' show formatMoney, parseMoney;
 import '../widgets/sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
+import '../widgets/reminders.dart';
 
 class TenantPaymentsScreen extends StatefulWidget {
   const TenantPaymentsScreen({super.key});
@@ -152,13 +153,21 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
         ),
       ),
       actions: [
+        const NotificationBell(),
         Padding(
           padding: const EdgeInsets.only(right: 12),
-          child: FilledButton.tonalIcon(
-            onPressed: () => showAddExpenseForm(context),
-            icon: const Icon(CupertinoIcons.plus, size: 18),
-            label: const Text('Add expense'),
-          ),
+          // Small phones: icon only, so the title keeps its room.
+          child: MediaQuery.sizeOf(context).width < 380
+              ? IconButton.filledTonal(
+                  tooltip: 'Add expense',
+                  onPressed: () => showAddExpenseForm(context),
+                  icon: const Icon(CupertinoIcons.plus, size: 18),
+                )
+              : FilledButton.tonalIcon(
+                  onPressed: () => showAddExpenseForm(context),
+                  icon: const Icon(CupertinoIcons.plus, size: 18),
+                  label: const Text('Add expense'),
+                ),
         ),
       ],
     );

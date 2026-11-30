@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -25,6 +26,8 @@ class NotificationBloc extends Bloc<NotificationEvent, NotificationState> {
     NotificationInitializeRequested event,
     Emitter<NotificationState> emit,
   ) async {
+    // The web app (PWA) uses push notifications instead; see PushService.
+    if (kIsWeb) return;
     try {
       const androidSettings = AndroidInitializationSettings(
         '@mipmap/ic_launcher',
@@ -55,6 +58,7 @@ class NotificationBloc extends Bloc<NotificationEvent, NotificationState> {
     NotificationScheduleRemindersRequested event,
     Emitter<NotificationState> emit,
   ) async {
+    if (kIsWeb) return;
     if (_repository == null) {
       emit(NotificationError('Repository not available'));
       return;

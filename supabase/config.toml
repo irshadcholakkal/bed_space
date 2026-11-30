@@ -23,3 +23,7 @@ verify_jwt = false
 [functions.stripe-webhook]
 verify_jwt = false
 # Stripe calls are authenticated by the Stripe-Signature header, not a user session.
+
+[functions.push-notifications]
+verify_jwt = false
+# The handler validates the user JWT itself; pg_cron calls use x-notifications-secret.

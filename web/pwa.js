@@ -66,3 +66,38 @@ window.bedspaceForceUpdate = async () => {
     return 'updating';
   } catch (_) { return 'failed'; }
 };
+
+// Push notifications. States: on, off, denied, install (iPhone/iPad: add to
+// Home Screen first), unsupported.
+const bedspaceScope = () => new URL('./', document.baseURI).href;
+window.bedspacePushState = async () => {
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    return ios && !window.bedspaceIsInstalled() ? 'install' : 'unsupported';
+  }
+  if (Notification.permission === 'denied') return 'denied';
+  const registration = await navigator.serviceWorker.getRegistration(bedspaceScope());
+  if (!registration) return 'unsupported';
+  return (await registration.pushManager.getSubscription()) ? 'on' : 'off';
+};
+window.bedspaceEnablePush = async (publicKey) => {
+  if ((await Notification.requestPermission()) !== 'granted') return '';
+  const registration = await navigator.serviceWorker.getRegistration(bedspaceScope()) ||
+    await navigator.serviceWorker.ready;
+  const base64 = publicKey.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+  const key = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  const subscription = await registration.pushManager.getSubscription() ||
+    await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  return JSON.stringify(subscription.toJSON());
+};
+window.bedspaceDisablePush = async () => {
+  const registration = await navigator.serviceWorker.getRegistration(bedspaceScope());
+  const subscription = await registration?.pushManager.getSubscription();
+  if (!subscription) return '';
+  const endpoint = subscription.endpoint;
+  await subscription.unsubscribe();
+  return endpoint;
+};
+window.bedspaceTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Dubai';

@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../blocs/dashboard/dashboard_bloc.dart';
 import '../theme/app_theme.dart';
 import '../widgets/page_status.dart';
+import '../widgets/reminders.dart';
 import '../widgets/stat_card.dart';
 
 /// Dashboard Screen
@@ -21,6 +22,7 @@ class DashboardScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Dashboard'),
         actions: [
+          const NotificationBell(),
           IconButton(
               tooltip: 'Bed bookings',
               icon: const Icon(Icons.event_available),

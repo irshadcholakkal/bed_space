@@ -294,3 +294,34 @@ These workflows cover synced data in the seven app tabs, including links to
 room media. Separate Drive files and Supabase account or billing records are
 outside this scope. The backup captures cell values. Spreadsheet formatting
 and formulas are outside the data recovery format.
+
+## Notifications
+
+Owners see reminders in the app (the bell on Dashboard and Financials):
+rent overdue, partly paid, due today or within the chosen number of days,
+bookings moving in or not checked in, membership trial or plan ending, a
+failed card payment, and Google needing to be reconnected. These are worked
+out on the device and need no server setup.
+
+**Phone notifications** (web push) send one daily summary at 9 AM in the
+owner's time zone, even when the app is closed. They need:
+
+1. Apply `supabase/migrations/202612010001_push_notifications.sql`.
+2. Create VAPID keys once (`npx web-push generate-vapid-keys`) and set the
+   function secrets `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Keep the
+   same keys afterwards: new keys stop every existing device subscription.
+3. Set `NOTIFICATIONS_CRON_SECRET` (a random value) as a function secret, and
+   create the Vault secret `notifications_cron_secret` with the same value.
+   The project URL is read from Vault `notifications_project_url`, or from
+   `workspace_backup_project_url` when backups are already set up.
+4. Deploy: `supabase functions deploy push-notifications`. It reads the
+   workspace with the owner's Google connection from the vault, so it needs
+   the same Google secrets and `GOOGLE_TOKEN_KEY` as `refresh-google-session`.
+5. Rebuild and deploy the web app (the service worker shows the
+   notifications).
+
+Owners turn it on in **Settings > Notifications > Phone notifications** or
+from the Notifications page. On iPhone and iPad, web push works only after
+**Share > Add to Home Screen** (iOS 16.4 or later). The hourly job in
+`cron.job` (`push-notifications`) sends at most one summary a day per owner;
+`notification_settings.last_error` shows why one failed.

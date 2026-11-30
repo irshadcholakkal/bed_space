@@ -24,6 +24,7 @@ import '../screens/rent_balance_screen.dart';
 import '../screens/room_expenses_screen.dart';
 import '../screens/billing_admin_screen.dart';
 import '../screens/billing_screen.dart';
+import '../screens/notifications_screen.dart';
 import 'app_routes.dart';
 
 class AuthRouterRefresh extends ChangeNotifier {
@@ -146,6 +147,9 @@ GoRouter createAppRouter(Listenable refresh) {
                 builder: (_, __) => const TenantPaymentsScreen()),
             GoRoute(
                 path: '/settings', builder: (_, __) => const SettingsScreen()),
+            GoRoute(
+                path: '/notifications',
+                builder: (_, __) => const NotificationsScreen()),
             GoRoute(
                 path: '/buildings',
                 builder: (_, __) => const BuildingsManagementScreen()),
