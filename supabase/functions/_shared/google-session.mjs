@@ -2,6 +2,12 @@
 /// changed). Only this needs the owner to reconnect; anything else is retried.
 export class GoogleRevoked extends Error {}
 
+/// Google rejected the server's OAuth client: GOOGLE_OAUTH_CLIENT_ID or
+/// GOOGLE_OAUTH_CLIENT_SECRET is wrong, or differs from the Google client
+/// configured in Supabase Auth (which issued the refresh token). A server
+/// setup problem; reconnecting does not help.
+export class GoogleClientError extends Error {}
+
 export async function refreshGoogleAccess({ refreshToken, email, clientId, clientSecret, fetcher = fetch }) {
   const response = await fetcher('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -11,10 +17,15 @@ export async function refreshGoogleAccess({ refreshToken, email, clientId, clien
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    if (body?.error === 'invalid_grant' || body?.error === 'unauthorized_client') {
+    // Google's short error code is safe to log (never the token or secret).
+    const code = typeof body?.error === 'string' ? body.error.slice(0, 40) : 'unknown';
+    if (code === 'invalid_grant') {
       throw new GoogleRevoked('Google access was revoked or has expired. Reconnect Google.');
     }
-    throw new Error('Google could not renew access right now.');
+    if (code === 'invalid_client' || code === 'unauthorized_client') {
+      throw new GoogleClientError(`Google rejected the OAuth client (${code}). Check that GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET match the Google provider in Supabase Auth.`);
+    }
+    throw new Error(`Google could not renew access right now (HTTP ${response.status}, ${code}).`);
   }
   const result = await response.json();
   if (typeof result.access_token !== 'string' || !result.access_token) throw new Error('Invalid Google response.');

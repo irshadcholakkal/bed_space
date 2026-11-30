@@ -1,6 +1,6 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { refreshGoogleAccess, GoogleRevoked } from '../supabase/functions/_shared/google-session.mjs';
+import { refreshGoogleAccess, GoogleRevoked, GoogleClientError } from '../supabase/functions/_shared/google-session.mjs';
 const scope = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file';
 const base = { refreshToken: 'saved-refresh', email: 'owner@example.com', clientId: 'client-id', clientSecret: 'server-secret' };
 function fixture(overrides = {}, fail = false) {
@@ -38,4 +38,15 @@ test('Revoked Google consent requires reconnection', async () => {
 test('A Google outage is not reported as revoked, so the app retries', async () => {
   const fetcher = async () => Response.json({ error: 'backend_error' }, { status: 503 });
   await assert.rejects(refreshGoogleAccess({ ...base, fetcher }), (error) => !(error instanceof GoogleRevoked));
+});
+test('A wrong server OAuth client is reported as a setup problem with its code', async () => {
+  for (const code of ['invalid_client', 'unauthorized_client']) {
+    const fetcher = async () => Response.json({ error: code }, { status: 401 });
+    await assert.rejects(refreshGoogleAccess({ ...base, fetcher }),
+      (error) => error instanceof GoogleClientError && error.message.includes(code));
+  }
+});
+test('Other Google failures name the status and code for the logs', async () => {
+  const fetcher = async () => Response.json({ error: 'invalid_request' }, { status: 400 });
+  await assert.rejects(refreshGoogleAccess({ ...base, fetcher }), /HTTP 400, invalid_request/);
 });

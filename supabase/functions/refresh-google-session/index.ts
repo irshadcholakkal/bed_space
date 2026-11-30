@@ -1,7 +1,7 @@
 ﻿import { required } from '../_shared/backend.ts';
 import { renewGoogleAccess, VaultEmpty, VaultKeyError } from '../_shared/google-vault.mjs';
 import { googleVault } from '../_shared/google-vault-store.ts';
-import { GoogleRevoked } from '../_shared/google-session.mjs';
+import { GoogleClientError, GoogleRevoked } from '../_shared/google-session.mjs';
 
 Deno.serve(async (request: Request) => {
   const origin = new URL(Deno.env.get('APP_URL') || 'https://bedspace.thepercentagecompany.com').origin;
@@ -35,7 +35,7 @@ Deno.serve(async (request: Request) => {
   } catch (error) {
     // The reason goes to the function logs (never tokens or secrets).
     console.error('refresh-google-session failed:', (error as Error)?.message ?? error);
-    if (error instanceof VaultKeyError) {
+    if (error instanceof VaultKeyError || error instanceof GoogleClientError) {
       return reply({ error: 'Automatic Google renewal is not configured correctly on the server.', code: 'config' }, 503);
     }
     if (error instanceof VaultEmpty) return reply({ error: error.message, code: 'google_reconnect' }, 400);
