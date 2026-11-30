@@ -72,6 +72,13 @@ ErrorInfo describeError(Object? error) {
     'Your changes are saved on this device and will sync when you are back online.',
   );
 
+  if (error is GoogleConnectionError && !error.needsReconnect) {
+    return info(
+        ErrorKind.googleBusy,
+        'Reconnecting to Google',
+        'Your changes are saved on this device and will sync automatically. You stay signed in.',
+        CupertinoIcons.arrow_2_circlepath);
+  }
   if (error is GoogleConnectionError ||
       lower.contains('google connection needs renewal') ||
       lower.contains('workspace account changed')) {

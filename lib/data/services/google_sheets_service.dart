@@ -28,7 +28,11 @@ import 'saas_service.dart';
 /// Google access is missing, expired or belongs to another account. Affects
 /// every request equally, so queued changes should wait rather than fail.
 class GoogleConnectionError extends StateError {
-  GoogleConnectionError(super.message);
+  GoogleConnectionError(super.message, {this.needsReconnect = true});
+
+  /// False when Google could not be reached for now: the app retries by
+  /// itself and the owner does not need to do anything.
+  final bool needsReconnect;
 }
 
 /// A Sheets values request returned a non-200 status.
@@ -195,6 +199,13 @@ class GoogleSheetsService {
       }
     }
     if (token == null || token.isEmpty) {
+      if (SaasService.configured &&
+          tokenProvider == null &&
+          !GoogleAuthService.needsReconnect) {
+        throw GoogleConnectionError(
+            'Could not reach Google right now. Your changes are saved and will sync automatically.',
+            needsReconnect: false);
+      }
       throw GoogleConnectionError(
           'Google connection needs renewal. Your account and local changes are saved. Reconnect Google to sync.');
     }
@@ -403,13 +414,13 @@ class GoogleSheetsService {
     final url =
         '$_baseUrl/$sheetId/values/$sheetName!$range?valueInputOption=RAW';
 
-    final response = await http
+    final response = await _send((headers) => http
         .put(
           Uri.parse(url),
-          headers: await _headers,
+          headers: headers,
           body: jsonEncode({'values': values}),
         )
-        .timeout(const Duration(seconds: 30));
+        .timeout(const Duration(seconds: 30)));
 
     if (response.statusCode != 200) {
       throw SheetsApiException(
@@ -422,27 +433,39 @@ class GoogleSheetsService {
       String sheetName, String range, List<dynamic> row) async {
     final url = '$_baseUrl/$sheetId/values/$sheetName!$range:append'
         '?valueInputOption=RAW&insertDataOption=INSERT_ROWS';
-    final response = await http
+    final response = await _send((headers) => http
         .post(Uri.parse(url),
-            headers: await _headers,
+            headers: headers,
             body: jsonEncode({
               'values': [row]
             }))
-        .timeout(const Duration(seconds: 30));
+        .timeout(const Duration(seconds: 30)));
     if (response.statusCode != 200) {
       throw SheetsApiException(
           response.statusCode, 'Failed to append to sheet: ${response.body}');
     }
   }
 
+  /// Sends a request with a Google token. If Google rejects the token (it
+  /// was revoked or expired early), renews it once and retries.
+  Future<http.Response> _send(
+      Future<http.Response> Function(Map<String, String> headers)
+          request) async {
+    final response = await request(await _headers);
+    if (response.statusCode != 401 || tokenProvider != null) return response;
+    GoogleAuthService.forgetAccessToken();
+    return request(await _headers);
+  }
+
   /// Read data from a range in the sheet
   Future<List<List<String>>> _readRange(String sheetName, String range) async {
     final url = '$_baseUrl/$sheetId/values/$sheetName!$range';
 
-    final response = await http.get(Uri.parse(url), headers: {
-      ...await _headers,
-      'Cache-Control': 'no-cache'
-    }).timeout(const Duration(seconds: 30));
+    final response = await _send((headers) => http.get(Uri.parse(url),
+            headers: {
+              ...headers,
+              'Cache-Control': 'no-cache'
+            }).timeout(const Duration(seconds: 30)));
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);

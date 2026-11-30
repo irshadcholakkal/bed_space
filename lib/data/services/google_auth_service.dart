@@ -115,34 +115,42 @@ class GoogleAuthService {
       if (session == null) return null;
       // Google's long-lived refresh token goes to the server, never to local
       // storage. Supabase only keeps it in the session until its next refresh,
-      // so hand it over now; one saved by an older version is migrated too.
+      // so hand a new one over straight away (once per app run).
       final fresh = session.providerRefreshToken;
-      final handover =
-          fresh != null && fresh.isNotEmpty && !_handedOver.contains(fresh)
-              ? fresh
-              : await GoogleTokenStore.readPendingRefreshToken(session.user.id);
-      if (handover != null) {
-        final token = await _renewGoogleAccess(session, handover: handover);
+      if (fresh != null && fresh.isNotEmpty && !_handedOver.contains(fresh)) {
+        final token = await _renewGoogleAccess(session, handover: fresh);
         if (token != null) return token;
       }
+      // Reuse an access token while it has a few minutes left. Every Sheets
+      // request asks for a token; renewing each time made syncing slow and
+      // turned any brief network hiccup into "Google connection expired".
       final candidates = <String>{
         // The callback token contains the permissions just granted by Google.
-        // Do not spend the restoration deadline checking an expired cache first.
         if (session.providerToken?.isNotEmpty == true) session.providerToken!,
         if (await GoogleTokenStore.read(session.user.id)
             case final String cached)
           cached,
       };
       for (final token in candidates) {
-        if (await _validGoogleToken(token, session.user.email)) {
+        if (await _validGoogleToken(token, session.user.email,
+            margin: renewalMargin)) {
           if (SaasService.userId != session.user.id) return null;
           await GoogleTokenStore.save(session.user.id, token);
           return token;
         }
       }
-      // A hand-over that just failed has already set connectionError.
-      if (handover != null) return null;
-      return _renewGoogleAccess(session);
+      // About to expire (or rejected): renew. A refresh token still kept on
+      // this device (older server, or not yet handed over) goes along.
+      final renewed = await _renewGoogleAccess(session,
+          handover:
+              await GoogleTokenStore.readPendingRefreshToken(session.user.id));
+      if (renewed != null) return renewed;
+      // Renewal failed for now (offline, server busy): keep working with a
+      // token that has not expired yet instead of asking to reconnect.
+      for (final token in candidates) {
+        if (_stillValid(token, session.user.email)) return token;
+      }
+      return null;
     }
     if (kIsWeb && const String.fromEnvironment('GOOGLE_CLIENT_ID').isEmpty) {
       return null;
@@ -160,6 +168,26 @@ class GoogleAuthService {
 
   /// Refresh tokens this app run has already handed to the server.
   static final Set<String> _handedOver = {};
+
+  /// Access tokens are renewed when less than this is left (they last an hour).
+  static const renewalMargin = Duration(minutes: 5);
+
+  /// True only when Google refused this account's access (revoked, expired
+  /// consent, missing permissions). Network or server trouble never sets
+  /// it: access then resumes on its own and the owner stays connected until
+  /// they sign out.
+  static bool needsReconnect = false;
+
+  bool _stillValid(String token, String? email) {
+    final cached = email == null ? null : _validated[email];
+    return cached != null &&
+        cached.$1 == token &&
+        DateTime.now().isBefore(cached.$2);
+  }
+
+  /// Drops the remembered access token, e.g. after Google rejected it, so the
+  /// next request renews instead of reusing it.
+  static void forgetAccessToken() => _validated.clear();
 
   /// Ask the server for a short-lived Google access token. With [handover],
   /// that refresh token is first saved server-side and dropped locally.
@@ -204,6 +232,7 @@ class GoogleAuthService {
           await GoogleTokenStore.clearPendingRefreshToken(owner);
         } else {
           // The server predates the vault: keep the token so renewal works.
+          _handedOver.add(handover);
           final rotated = result['refresh_token'] as String?;
           await GoogleTokenStore.savePendingRefreshToken(
               owner, rotated?.isNotEmpty == true ? rotated! : handover);
@@ -216,11 +245,20 @@ class GoogleAuthService {
         return null;
       }
       await GoogleTokenStore.save(owner, token);
+      needsReconnect = false;
       return token;
     } on FunctionException catch (error) {
+      final details = error.details;
+      // 400: nothing saved to renew with. 410: Google refused the saved token.
+      needsReconnect = error.status == 410 ||
+          (details is Map && details['code'] == 'google_reconnect') ||
+          (error.status == 400 &&
+              !(details is Map && details['code'] == 'retry'));
       connectionError = switch (error.status) {
         400 =>
           'Google did not return storage credentials. Reconnect Google Sheets & Drive. Reference: GOOGLE_CREDENTIALS',
+        410 =>
+          'Google access was revoked or has expired. Reconnect Google Sheets & Drive. Reference: GOOGLE_REVOKED',
         404 =>
           'Google renewal is not deployed. Reconnect Google or ask the administrator to deploy refresh-google-session. Reference: GOOGLE_RENEW_DEPLOY',
         503 =>
@@ -228,7 +266,7 @@ class GoogleAuthService {
         401 =>
           'Your account session needs renewal. Sign in again. Reference: GOOGLE_RENEW_SESSION',
         _ =>
-          'Google access could not be renewed. Reconnect Google Sheets & Drive. Reference: GOOGLE_RENEW_FAILED',
+          'Google could not be reached right now. Bedspace will retry automatically. Reference: GOOGLE_RENEW_RETRY',
       };
       return null;
     } on TimeoutException {
@@ -249,16 +287,20 @@ class GoogleAuthService {
     }
   }
 
-  Future<bool> _validGoogleToken(String token, String? email) =>
-      validateGoogleToken(token, email);
+  Future<bool> _validGoogleToken(String token, String? email,
+          {Duration margin = Duration.zero}) =>
+      validateGoogleToken(token, email, margin: margin);
 
+  /// True when [token] belongs to [email], has both permissions, and has more
+  /// than [margin] left. A token checked earlier is answered from memory.
   @visibleForTesting
-  Future<bool> validateGoogleToken(String token, String? email) async {
+  Future<bool> validateGoogleToken(String token, String? email,
+      {Duration margin = Duration.zero}) async {
     final cached = email == null ? null : _validated[email];
-    if (cached != null &&
-        cached.$1 == token &&
-        DateTime.now().isBefore(cached.$2)) {
-      return true;
+    if (cached != null && cached.$1 == token) {
+      if (DateTime.now().add(margin).isBefore(cached.$2)) return true;
+      // Known and nearly expired: renew rather than ask Google again.
+      if (margin > Duration.zero) return false;
     }
     try {
       final uri = Uri.https(
@@ -276,7 +318,7 @@ class GoogleAuthService {
           email != null &&
           (info['email'] as String?)?.trim().toLowerCase() ==
               email.trim().toLowerCase() &&
-          (int.tryParse('${info['expires_in']}') ?? 0) > 60;
+          (int.tryParse('${info['expires_in']}') ?? 0) > 60 + margin.inSeconds;
       if (valid) {
         connectionError = null;
         _validated[email] = (
@@ -285,11 +327,13 @@ class GoogleAuthService {
               seconds: (int.tryParse('${info['expires_in']}') ?? 0) - 60))
         );
       } else if (!_scopes.skip(3).every(scopes.contains)) {
+        needsReconnect = true;
         connectionError =
             'Google did not grant both Sheets and Drive permissions. Reconnect Google and select both permissions on the consent screen. Reference: GOOGLE_SCOPES';
       } else if (email == null ||
           (info['email'] as String?)?.trim().toLowerCase() !=
               email.trim().toLowerCase()) {
+        needsReconnect = true;
         connectionError =
             'Connect the same Google email used to sign in to this account. Reference: GOOGLE_ACCOUNT';
       } else {
@@ -310,6 +354,7 @@ class GoogleAuthService {
       final userId = SaasService.userId;
       await SaasService.client.auth.signOut();
       _validated.clear();
+      needsReconnect = false;
       if (userId != null) await GoogleTokenStore.clear(userId);
       return;
     }

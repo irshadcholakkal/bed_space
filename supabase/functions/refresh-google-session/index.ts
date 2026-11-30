@@ -1,6 +1,7 @@
 ﻿import { required } from '../_shared/backend.ts';
 import { renewGoogleAccess, VaultEmpty } from '../_shared/google-vault.mjs';
 import { googleVault } from '../_shared/google-vault-store.ts';
+import { GoogleRevoked } from '../_shared/google-session.mjs';
 
 Deno.serve(async (request: Request) => {
   const origin = new URL(Deno.env.get('APP_URL') || 'https://bedspace.thepercentagecompany.com').origin;
@@ -32,8 +33,11 @@ Deno.serve(async (request: Request) => {
     return reply(await renewGoogleAccess({ owner: user.id, email: user.email, refreshToken: supplied,
       key: await googleVault.key(), load: googleVault.load, save: googleVault.save, clientId, clientSecret }));
   } catch (error) {
-    if (error instanceof VaultEmpty) return reply({ error: error.message }, 400);
+    if (error instanceof VaultEmpty) return reply({ error: error.message, code: 'google_reconnect' }, 400);
+    // Google refused the saved token: only reconnecting helps.
+    if (error instanceof GoogleRevoked) return reply({ error: error.message, code: 'google_reconnect' }, 410);
+    // Temporary (Google or network trouble): the app retries on its own.
     // Never return Google response bodies, client secrets or refresh tokens.
-    return reply({ error: 'Could not renew Google access. Reconnect Google and try again.' }, 502);
+    return reply({ error: 'Could not renew Google access right now.', code: 'retry' }, 502);
   }
 });

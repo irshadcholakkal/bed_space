@@ -1,11 +1,21 @@
-﻿export async function refreshGoogleAccess({ refreshToken, email, clientId, clientSecret, fetcher = fetch }) {
+﻿/// Google refused the refresh token itself (revoked, expired, password
+/// changed). Only this needs the owner to reconnect; anything else is retried.
+export class GoogleRevoked extends Error {}
+
+export async function refreshGoogleAccess({ refreshToken, email, clientId, clientSecret, fetcher = fetch }) {
   const response = await fetcher('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     signal: AbortSignal.timeout(15000),
     body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken,
       client_id: clientId, client_secret: clientSecret }),
   });
-  if (!response.ok) throw new Error('Google authorization must be reconnected.');
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    if (body?.error === 'invalid_grant' || body?.error === 'unauthorized_client') {
+      throw new GoogleRevoked('Google access was revoked or has expired. Reconnect Google.');
+    }
+    throw new Error('Google could not renew access right now.');
+  }
   const result = await response.json();
   if (typeof result.access_token !== 'string' || !result.access_token) throw new Error('Invalid Google response.');
   const url = new URL('https://oauth2.googleapis.com/tokeninfo');

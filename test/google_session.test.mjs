@@ -1,6 +1,6 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { refreshGoogleAccess } from '../supabase/functions/_shared/google-session.mjs';
+import { refreshGoogleAccess, GoogleRevoked } from '../supabase/functions/_shared/google-session.mjs';
 const scope = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file';
 const base = { refreshToken: 'saved-refresh', email: 'owner@example.com', clientId: 'client-id', clientSecret: 'server-secret' };
 function fixture(overrides = {}, fail = false) {
@@ -33,5 +33,9 @@ for (const [label, info] of [
   });
 }
 test('Revoked Google consent requires reconnection', async () => {
-  await assert.rejects(refreshGoogleAccess({ ...base, fetcher: fixture({}, true) }), /reconnected/);
+  await assert.rejects(refreshGoogleAccess({ ...base, fetcher: fixture({}, true) }), GoogleRevoked);
+});
+test('A Google outage is not reported as revoked, so the app retries', async () => {
+  const fetcher = async () => Response.json({ error: 'backend_error' }, { status: 503 });
+  await assert.rejects(refreshGoogleAccess({ ...base, fetcher }), (error) => !(error instanceof GoogleRevoked));
 });
