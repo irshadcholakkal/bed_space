@@ -132,8 +132,11 @@ class SyncWorker {
         }
         break;
       case 'CHECK_IN_BOOKING':
-        final booking = BookingModel.fromJson(payload);
-        await sheetsService.addTenant(booking.toTenant());
+        final booking = BookingModel.fromJson(payload['booking'] ?? payload);
+        final tenant = payload['tenant'] == null
+            ? booking.toTenant()
+            : TenantModel.fromJson(payload['tenant']);
+        await sheetsService.addTenant(tenant);
         await sheetsService.updateBedStatus(booking.bedId, BedStatus.occupied);
         await sheetsService.saveBooking(booking);
         break;

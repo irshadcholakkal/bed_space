@@ -19,12 +19,14 @@ void showAddTenantDialog(
   String? preSelectedRoomId,
   String? preSelectedBedId,
   double? preSelectedRentAmount,
+  TenantModel? returningTenant,
 }) =>
     showAddTenantForm(context,
         buildingId: preSelectedBuildingId,
         roomId: preSelectedRoomId,
         bedId: preSelectedBedId,
-        rent: preSelectedRentAmount);
+        rent: preSelectedRentAmount,
+        returningTenant: returningTenant);
 
 /// Opens the edit-tenant form.
 void showEditTenantDialog(BuildContext context, TenantModel tenant) =>

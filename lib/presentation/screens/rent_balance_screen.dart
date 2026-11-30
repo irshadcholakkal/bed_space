@@ -1,4 +1,4 @@
-/// Per-tenant rent: what is owed, month by month, and every payment.
+/// The selected stay's rent and the customer's room and payment history.
 library;
 
 import 'package:flutter/cupertino.dart';
@@ -8,8 +8,10 @@ import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import '../blocs/management/management_bloc.dart';
 import '../../data/models/billing_snapshot.dart';
+import '../../data/models/booking_model.dart';
 import '../../data/models/expense_model.dart';
 import '../../data/models/payment_model.dart';
+import '../../data/models/tenant_history.dart';
 import '../../data/models/tenant_ledger.dart';
 import '../../data/models/tenant_model.dart';
 import '../theme/app_theme.dart';
@@ -17,9 +19,11 @@ import '../widgets/form_sheet.dart';
 import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/sharing_actions.dart';
+import '../widgets/tenant_history_view.dart';
 
 const _line = Color(0xFFEDEDED);
 final _day = DateFormat('d MMM');
+final _fullDay = DateFormat('d MMM yyyy');
 final _monthName = DateFormat('MMMM yyyy');
 
 /// What a month's status means, in words and colour.
@@ -51,12 +55,11 @@ class RentBalanceScreen extends StatelessWidget {
         if (state is! ManagementLoaded) {
           return const Scaffold(body: SkeletonDetail());
         }
-        final tenant =
-            state.tenants.where((t) => t.tenantId == tenantId).firstOrNull ??
-                state.bookings
-                    .where((b) => b.bookingId == tenantId)
-                    .map((b) => b.toTenant())
-                    .firstOrNull;
+        final stay =
+            state.tenants.where((t) => t.tenantId == tenantId).firstOrNull;
+        final booking =
+            state.bookings.where((b) => b.bookingId == tenantId).firstOrNull;
+        final tenant = stay ?? booking?.toTenant();
         if (tenant == null) {
           return Scaffold(
             appBar: AppBar(title: const Text('Rent')),
@@ -65,23 +68,26 @@ class RentBalanceScreen extends StatelessWidget {
                 : const Center(child: Text('Tenant not found.')),
           );
         }
-        final ledger = TenantLedger.build(
-            tenant: tenant,
-            payments: [
-              ...state.payments,
-              ...state.bookings
-                  .where((b) => b.bookingId == tenantId)
-                  .map((b) => b.rentPayment)
-                  .whereType<PaymentModel>(),
-            ],
-            expenses: state.expenses,
-            now: clock());
         final room = state.rooms
             .where((r) => r.roomId == tenant.roomId)
             .firstOrNull
             ?.displayName(state.rooms);
+        final status = switch ((stay, booking?.status)) {
+          (null, BookingStatus.cancelled) => 'Booking cancelled',
+          (null, BookingStatus.reserved) => 'Reserved',
+          _ when tenant.isCheckedOut => 'Checked out',
+          _ when !tenant.active => 'Inactive',
+          _ when tenant.checkoutDate != null => 'Checkout scheduled',
+          _ => 'Active',
+        };
+        final hasBalance = stay != null && (stay.active || stay.isCheckedOut);
+        final history = RefreshIndicator(
+          color: AppTheme.primaryColor,
+          onRefresh: () => refreshWorkspace(context),
+          child: TenantHistoryView(state: state, tenant: tenant),
+        );
 
-        return Scaffold(
+        final screen = Scaffold(
           backgroundColor: AppTheme.backgroundColor,
           appBar: AppBar(
             backgroundColor: AppTheme.backgroundColor,
@@ -90,85 +96,109 @@ class RentBalanceScreen extends StatelessWidget {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(tenant.tenantName,
                   maxLines: 1, overflow: TextOverflow.ellipsis),
-              Text(
-                  [
-                    if (room != null) room,
-                    tenant.active ? 'Rent' : 'Checked out',
-                  ].join(' · '),
+              Text([if (room != null) room, status].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                       fontSize: 13, color: AppTheme.secondaryTextColor)),
             ]),
             actions: [
-              IconButton(
-                tooltip: 'WhatsApp, invoice & receipts',
-                icon: const Icon(CupertinoIcons.square_arrow_up),
-                onPressed: () => openTenantSharing(context, tenant),
-              ),
+              if (hasBalance)
+                IconButton(
+                  tooltip: 'WhatsApp, invoice & receipts',
+                  icon: const Icon(CupertinoIcons.square_arrow_up),
+                  onPressed: () => openTenantSharing(context, tenant),
+                ),
             ],
+            bottom: hasBalance
+                ? const TabBar(tabs: [Tab(text: 'Rent'), Tab(text: 'History')])
+                : null,
           ),
-          body: RefreshIndicator(
-            color: AppTheme.primaryColor,
-            onRefresh: () => refreshWorkspace(context),
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
-              children: [
-                _Summary(ledger: ledger),
-                if (tenant.active) ...[
-                  const SizedBox(height: 20),
-                  const _SectionTitle('Upcoming', trailing: 'next 3 months'),
-                  _UpcomingCard(ledger: ledger),
-                  const SizedBox(height: 20),
-                  _SectionTitle('Monthly extras',
-                      trailing: tenant.monthlyExtras.isEmpty
-                          ? null
-                          : '${tenant.monthlyExtras.length}'),
-                  _ExtrasCard(ledger: ledger),
-                ] else if (tenant.monthlyExtras.isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  const _SectionTitle('Monthly extras'),
-                  _ExtrasCard(ledger: ledger),
-                ],
-                const SizedBox(height: 20),
-                _SectionTitle('Months', trailing: '${ledger.months.length}'),
-                _Card(children: [
-                  for (final month in ledger.months)
-                    _MonthRow(
-                        month: month,
-                        now: ledger.now,
-                        onRecord: () => showRecordPaymentSheet(context, ledger,
-                            month: month.month)),
-                ]),
-                const SizedBox(height: 20),
-                _SectionTitle('Payments',
-                    trailing: ledger.payments.isEmpty && ledger.extras.isEmpty
-                        ? null
-                        : '${ledger.payments.length + ledger.extras.length}'),
-                if (ledger.payments.isEmpty &&
-                    ledger.extras.isEmpty &&
-                    ledger.refunds.isEmpty)
-                  const _Card(children: [
-                    Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Text('No payments recorded yet.',
-                          style: TextStyle(color: AppTheme.secondaryTextColor)),
+          body: hasBalance
+              ? TabBarView(children: [
+                  _rentView(
+                    context,
+                    TenantLedger.build(
+                      tenant: tenant,
+                      payments: paymentsWithBookingRent(
+                        state.payments,
+                        [if (booking != null) booking],
+                      ).toList(),
+                      expenses: state.expenses,
+                      now: clock(),
                     ),
-                  ])
-                else
-                  _Card(children: [
-                    for (final item in _history(ledger))
-                      if (item is PaymentModel && item.isExtra)
-                        _ExtraPaymentRow(payment: item)
-                      else if (item is PaymentModel)
-                        _PaymentRow(payment: item, tenant: tenant)
-                      else
-                        _RefundRow(refund: item as ExpenseModel),
-                  ]),
-              ],
-            ),
-          ),
+                  ),
+                  history,
+                ])
+              : history,
         );
+        return hasBalance
+            ? DefaultTabController(length: 2, child: screen)
+            : screen;
       });
+
+  Widget _rentView(BuildContext context, TenantLedger ledger) {
+    final tenant = ledger.tenant;
+    final payments = _history(ledger);
+    return RefreshIndicator(
+      color: AppTheme.primaryColor,
+      onRefresh: () => refreshWorkspace(context),
+      child: ListView(
+        key: PageStorageKey('tenant-rent-$tenantId'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+        children: [
+          _Summary(ledger: ledger),
+          if (tenant.active) ...[
+            const SizedBox(height: 20),
+            const _SectionTitle('Upcoming', trailing: 'next 3 months'),
+            _UpcomingCard(ledger: ledger),
+            const SizedBox(height: 20),
+            _SectionTitle('Monthly extras',
+                trailing: tenant.monthlyExtras.isEmpty
+                    ? null
+                    : '${tenant.monthlyExtras.length}'),
+            _ExtrasCard(ledger: ledger),
+          ] else if (tenant.monthlyExtras.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            const _SectionTitle('Monthly extras'),
+            _ExtrasCard(ledger: ledger),
+          ],
+          const SizedBox(height: 20),
+          _SectionTitle('Months', trailing: '${ledger.months.length}'),
+          _Card(children: [
+            for (final month in ledger.months)
+              _MonthRow(
+                  month: month,
+                  now: ledger.now,
+                  onRecord: () => showRecordPaymentSheet(context, ledger,
+                      month: month.month)),
+          ]),
+          const SizedBox(height: 20),
+          _SectionTitle('Payments',
+              trailing: payments.isEmpty ? null : '${payments.length}'),
+          if (payments.isEmpty)
+            const _Card(children: [
+              Padding(
+                padding: EdgeInsets.all(20),
+                child: Text('No payments recorded yet.',
+                    style: TextStyle(color: AppTheme.secondaryTextColor)),
+              ),
+            ])
+          else
+            _Card(children: [
+              for (final item in payments)
+                if (item is PaymentModel && item.isExtra)
+                  _ExtraPaymentRow(payment: item)
+                else if (item is PaymentModel)
+                  _PaymentRow(payment: item, tenant: tenant)
+                else
+                  _RefundRow(refund: item as ExpenseModel),
+            ]),
+        ],
+      ),
+    );
+  }
 
   static List<Object> _history(TenantLedger ledger) {
     DateTime date(Object item) =>
@@ -402,11 +432,11 @@ class _PaymentRow extends StatelessWidget {
       title: Text(formatMoney(payment.amount),
           style: const TextStyle(fontWeight: FontWeight.w600)),
       subtitle: Text([
-        'For ${forMonth == null ? payment.paymentMonth : DateFormat('MMMM').format(forMonth)}',
+        'For ${forMonth == null ? payment.paymentMonth : _monthName.format(forMonth)}',
         if (payment.discount > 0) '${formatMoney(payment.discount)} discount',
       ].join(' · ')),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        Text(_day.format(payment.paidDate),
+        Text(_fullDay.format(payment.paidDate),
             style: const TextStyle(
                 fontSize: 12, color: AppTheme.secondaryTextColor)),
         const SizedBox(width: 4),
@@ -433,7 +463,7 @@ class _RefundRow extends StatelessWidget {
             style: const TextStyle(
                 fontWeight: FontWeight.w600, color: AppTheme.warningColor)),
         subtitle: const Text('Returned to tenant'),
-        trailing: Text(_day.format(refund.date),
+        trailing: Text(_fullDay.format(refund.date),
             style: const TextStyle(
                 fontSize: 12, color: AppTheme.secondaryTextColor)),
       );
@@ -933,7 +963,7 @@ class _ExtraPaymentRow extends StatelessWidget {
         subtitle: Text('${payment.label} · for '
             '${DateFormat('MMMM').format(_monthDate(payment.paymentMonth))}'),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text(_day.format(payment.paidDate),
+          Text(_fullDay.format(payment.paidDate),
               style: const TextStyle(
                   fontSize: 12, color: AppTheme.secondaryTextColor)),
           PopupMenuButton<String>(

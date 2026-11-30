@@ -40,19 +40,31 @@ enum _Pay {
   upcoming,
   noRent,
   paid,
-  overpaid
+  overpaid,
 }
 
-enum _Filter { all, attention, dueSoon, paid, checkingOut }
+enum _Filter {
+  all,
+  active,
+  checkedOut,
+  checkingOut,
+  inactive,
+  attention,
+  dueSoon,
+  paid
+}
 
 enum _Sort { urgency, name, room, dueDay }
 
 const _filterLabels = {
   _Filter.all: 'All',
+  _Filter.active: 'Active',
+  _Filter.checkedOut: 'Checked out',
+  _Filter.checkingOut: 'Checking out',
+  _Filter.inactive: 'Inactive',
   _Filter.attention: 'Needs attention',
   _Filter.dueSoon: 'Due soon',
   _Filter.paid: 'Paid',
-  _Filter.checkingOut: 'Checking out',
 };
 
 const _sortLabels = {
@@ -111,10 +123,15 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
 
   bool _matchesFilter(_TenantRow row, _Filter filter) => switch (filter) {
         _Filter.all => true,
+        _Filter.active => row.tenant.active,
+        _Filter.checkedOut => row.tenant.isCheckedOut,
+        _Filter.checkingOut =>
+          row.tenant.active && row.tenant.checkoutDate != null,
+        _Filter.inactive =>
+          !row.tenant.active && row.tenant.checkoutDate == null,
         _Filter.attention => row.needsAttention,
         _Filter.dueSoon => row.pay == _Pay.dueSoon || row.pay == _Pay.dueToday,
         _Filter.paid => row.pay == _Pay.paid || row.pay == _Pay.overpaid,
-        _Filter.checkingOut => row.tenant.checkoutDate != null,
       };
 
   bool _matchesSearch(_TenantRow row, String query, String digits) =>
@@ -128,8 +145,14 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
         .compareTo(b.tenant.tenantName.toLowerCase());
     switch (_sort) {
       case _Sort.urgency:
-        final rank = a.pay.index.compareTo(b.pay.index);
+        final rank = (a.pay?.index ?? _Pay.values.length)
+            .compareTo(b.pay?.index ?? _Pay.values.length);
         if (rank != 0) return rank;
+        if (!a.tenant.active) {
+          final recent = (b.tenant.checkoutDate ?? b.tenant.joiningDate)
+              .compareTo(a.tenant.checkoutDate ?? a.tenant.joiningDate);
+          return recent != 0 ? recent : byName;
+        }
         final days = a.daysToDue.compareTo(b.daysToDue);
         return days != 0 ? days : byName;
       case _Sort.name:
@@ -225,6 +248,9 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
                 .where((r) => _matchesFilter(r, _filter))
                 .toList()
               ..sort(_compare);
+            final active = rows.where((row) => row.tenant.active).toList();
+            final listTotal =
+                rows.where((r) => _matchesFilter(r, _filter)).length;
 
             return RefreshIndicator(
               color: AppTheme.primaryColor,
@@ -240,12 +266,14 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
                     SliverPadding(
                       padding: EdgeInsets.fromLTRB(side, 8, side, 0),
                       sliver: SliverToBoxAdapter(
-                        child: _header(rows, counts, visible.length,
-                            searched.length, state.tenants.length),
+                        child: _header(active, counts, visible.length,
+                            listTotal, rows.length),
                       ),
                     ),
                     if (visible.isEmpty)
-                      SliverToBoxAdapter(child: _noMatches())
+                      SliverToBoxAdapter(
+                        child: _noMatches(),
+                      )
                     else
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(side, 0, side, 96),
@@ -268,12 +296,12 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
     );
   }
 
-  Widget _header(List<_TenantRow> all, Map<_Filter, int> counts, int shown,
-      int searched, int total) {
+  Widget _header(List<_TenantRow> active, Map<_Filter, int> counts, int shown,
+      int listTotal, int total) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Summary(rows: all, total: total),
+        _Summary(rows: active, total: total),
         const SizedBox(height: 14),
         TextField(
           controller: _search,
@@ -331,9 +359,9 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
         Row(children: [
           Expanded(
             child: Text(
-              shown == all.length
+              shown == listTotal
                   ? '$shown ${shown == 1 ? 'tenant' : 'tenants'}'
-                  : '$shown of ${all.length} tenants',
+                  : '$shown of $listTotal tenants',
               style: const TextStyle(color: _muted, fontSize: 12),
             ),
           ),
@@ -392,7 +420,7 @@ class _TenantRow {
   final TenantModel tenant;
   final String room, building, bed;
   final double rent, paid;
-  final _Pay pay;
+  final _Pay? pay;
   final int daysToDue;
   final String haystack, phoneDigits;
 
@@ -440,49 +468,48 @@ class _TenantRow {
       paidThisMonth[p.tenantId] = (paidThisMonth[p.tenantId] ?? 0) + p.settled;
     }
 
-    return [
-      for (final t in state.tenants)
-        if (t.active)
-          () {
-            final room = rooms[t.roomId];
-            final bed = beds[t.bedId];
-            final rent = BillingSnapshot.rentForMonth(t, now);
-            final paid = paidThisMonth[t.tenantId] ?? 0;
-            final dueDate =
-                DateTime(now.year, now.month, t.rentDueDay.clamp(1, lastDay));
-            final days = dueDate.difference(today).inDays;
-            final _Pay pay;
-            if (rent < 0.005) {
-              pay = _Pay.noRent;
-            } else if (paid - rent > 0.005) {
-              pay = _Pay.overpaid;
-            } else if (rent - paid < 0.005) {
-              pay = _Pay.paid;
-            } else if (paid > 0) {
-              pay = days < 0 ? _Pay.lateHalf : _Pay.partial;
-            } else if (days < 0) {
-              pay = _Pay.overdue;
-            } else if (days == 0) {
-              pay = _Pay.dueToday;
-            } else if (days <= 3) {
-              pay = _Pay.dueSoon;
-            } else {
-              pay = _Pay.upcoming;
-            }
-            return _TenantRow(
-              tenant: t,
-              room: room?.displayName(state.rooms) ?? 'Room ${t.roomId}',
-              building: buildings[t.buildingId] ?? '',
-              bed: room != null && bed != null
-                  ? bedLabel(room, bed, bedsByRoom[room.roomId] ?? const [])
-                  : '',
-              rent: rent,
-              paid: paid,
-              pay: pay,
-              daysToDue: days,
-            );
-          }(),
-    ];
+    return state.tenants.map((t) {
+      final room = rooms[t.roomId];
+      final bed = beds[t.bedId];
+      final rent = t.active ? BillingSnapshot.rentForMonth(t, now) : 0.0;
+      final paid = t.active ? paidThisMonth[t.tenantId] ?? 0 : 0.0;
+      final dueDate =
+          DateTime(now.year, now.month, t.rentDueDay.clamp(1, lastDay));
+      final days = dueDate.difference(today).inDays;
+      final _Pay? pay;
+      if (!t.active) {
+        pay = null;
+      } else if (rent < 0.005) {
+        pay = _Pay.noRent;
+      } else if (paid - rent > 0.005) {
+        pay = _Pay.overpaid;
+      } else if (rent - paid < 0.005) {
+        pay = _Pay.paid;
+      } else if (paid > 0) {
+        pay = days < 0 ? _Pay.lateHalf : _Pay.partial;
+      } else if (days < 0) {
+        pay = _Pay.overdue;
+      } else if (days == 0) {
+        pay = _Pay.dueToday;
+      } else if (days <= 3) {
+        pay = _Pay.dueSoon;
+      } else {
+        pay = _Pay.upcoming;
+      }
+      return _TenantRow(
+        tenant: t,
+        room: room?.displayName(state.rooms) ??
+            (t.active ? 'Room ${t.roomId}' : 'Room unavailable'),
+        building: buildings[t.buildingId] ?? '',
+        bed: room != null && bed != null
+            ? bedLabel(room, bed, bedsByRoom[room.roomId] ?? const [])
+            : '',
+        rent: rent,
+        paid: paid,
+        pay: pay,
+        daysToDue: days,
+      );
+    }).toList();
   }
 }
 
@@ -595,8 +622,11 @@ class _TenantCard extends StatelessWidget {
 
   TenantModel get tenant => row.tenant;
 
-  void _openBalance(BuildContext context) => context.push(
+  void _openDetails(BuildContext context) => context.push(
       '/tenants/${Uri.encodeComponent(tenant.tenantId ?? '')}/rent-balance');
+
+  void _checkInAgain(BuildContext context) =>
+      dialogs.showAddTenantDialog(context, returningTenant: tenant);
 
   Future<void> _call(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -610,6 +640,10 @@ class _TenantCard extends StatelessWidget {
 
   void _onMenu(BuildContext context, String value) {
     switch (value) {
+      case 'call':
+        _call(context);
+      case 'whatsapp':
+        openTenantWhatsApp(context, tenant);
       case 'transfer':
         showTenantTransfer(context, tenant);
       case 'share':
@@ -625,8 +659,10 @@ class _TenantCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final status = _status(row);
+    final status = _stayStatus(tenant);
+    final payment = _paymentStatus(row);
     final hasPhone = tenant.phone.trim().isNotEmpty;
+    final hasDetails = tenant.tenantId?.isNotEmpty == true;
     final place = [
       row.room,
       if (row.building.isNotEmpty) row.building,
@@ -642,7 +678,7 @@ class _TenantCard extends StatelessWidget {
             side: const BorderSide(color: _line)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => _openBalance(context),
+          onTap: hasDetails ? () => _openDetails(context) : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -651,7 +687,9 @@ class _TenantCard extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _Avatar(name: tenant.tenantName, color: status.color),
+                    _Avatar(
+                        name: tenant.tenantName,
+                        color: payment?.color ?? status.color),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -665,7 +703,7 @@ class _TenantCard extends StatelessWidget {
                                   fontSize: 16,
                                   fontWeight: FontWeight.w700)),
                           const SizedBox(height: 2),
-                          Text(place,
+                          Text(tenant.active ? place : 'Last stay · $place',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style:
@@ -680,37 +718,44 @@ class _TenantCard extends StatelessWidget {
                                   icon: status.icon,
                                   label: status.label,
                                   color: status.color),
-                              if (tenant.checkoutDate != null)
+                              if (payment != null)
                                 _Pill(
-                                  icon: CupertinoIcons.square_arrow_right,
-                                  label:
-                                      'Leaves ${DateFormat('d MMM').format(tenant.checkoutDate!)}',
-                                  color: const Color(0xFFB7791F),
+                                  icon: payment.icon,
+                                  label: payment.label,
+                                  color: payment.color,
                                 ),
                             ],
                           ),
                         ],
                       ),
                     ),
-                    _menu(context),
+                    if (tenant.active || tenant.isCheckedOut || hasPhone)
+                      _menu(context, hasPhone),
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                child: Row(children: [
-                  _Fact(label: 'Rent', value: _aed(tenant.rentAmount)),
-                  _Fact(
-                      label: 'Due on',
-                      value: '${_ordinal(tenant.rentDueDay)} monthly'),
-                  _Fact(label: 'Advance', value: _aed(tenant.advanceAmount)),
-                ]),
-              ),
+              if (tenant.active)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: Row(children: [
+                    _Fact(label: 'Rent', value: _aed(tenant.rentAmount)),
+                    _Fact(
+                        label: 'Due on',
+                        value: '${_ordinal(tenant.rentDueDay)} monthly'),
+                    _Fact(label: 'Advance', value: _aed(tenant.advanceAmount)),
+                  ]),
+                )
+              else if (hasPhone)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: Text(tenant.phone,
+                      style: const TextStyle(color: _muted, fontSize: 13)),
+                ),
               const Divider(height: 1, color: _line),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 child: Row(children: [
-                  if (hasPhone) ...[
+                  if (tenant.active && hasPhone) ...[
                     _Action(
                         icon: CupertinoIcons.phone,
                         label: 'Call',
@@ -721,11 +766,18 @@ class _TenantCard extends StatelessWidget {
                         color: _whatsApp,
                         onTap: () => openTenantWhatsApp(context, tenant)),
                   ],
-                  _Action(
-                      icon: CupertinoIcons.creditcard,
-                      label: 'Balance',
-                      color: AppTheme.secondaryColor,
-                      onTap: () => _openBalance(context)),
+                  if (hasDetails)
+                    _Action(
+                        icon: CupertinoIcons.doc_text_search,
+                        label: 'Details',
+                        color: AppTheme.secondaryColor,
+                        onTap: () => _openDetails(context)),
+                  if (!tenant.active)
+                    _Action(
+                        icon: CupertinoIcons.person_badge_plus,
+                        label: 'Check in again',
+                        color: AppTheme.primaryColor,
+                        onTap: () => _checkInAgain(context)),
                 ]),
               ),
             ],
@@ -735,7 +787,7 @@ class _TenantCard extends StatelessWidget {
     );
   }
 
-  Widget _menu(BuildContext context) {
+  Widget _menu(BuildContext context, bool hasPhone) {
     PopupMenuItem<String> item(String value, IconData icon, String label,
             [Color color = _ink]) =>
         PopupMenuItem(
@@ -751,15 +803,24 @@ class _TenantCard extends StatelessWidget {
       icon: const Icon(CupertinoIcons.ellipsis_vertical, size: 20, color: _ink),
       onSelected: (value) => _onMenu(context, value),
       itemBuilder: (_) => [
-        item('edit', CupertinoIcons.pencil, 'Edit tenant'),
-        item('transfer', CupertinoIcons.arrow_right_arrow_left,
-            'Transfer to another bed'),
-        item('share', CupertinoIcons.doc_text, 'Invoice & receipts'),
-        const PopupMenuDivider(),
-        item('checkout', CupertinoIcons.square_arrow_right, 'Check out',
-            const Color(0xFFB7791F)),
-        item('delete', CupertinoIcons.trash, 'Delete tenant',
-            AppTheme.errorColor),
+        if (tenant.active) ...[
+          item('edit', CupertinoIcons.pencil, 'Edit tenant'),
+          item('transfer', CupertinoIcons.arrow_right_arrow_left,
+              'Transfer to another bed'),
+        ],
+        if (!tenant.active && hasPhone) ...[
+          item('call', CupertinoIcons.phone, 'Call'),
+          item('whatsapp', CupertinoIcons.chat_bubble_2, 'WhatsApp'),
+        ],
+        if (tenant.active || tenant.isCheckedOut)
+          item('share', CupertinoIcons.doc_text, 'Invoice & receipts'),
+        if (tenant.active) ...[
+          const PopupMenuDivider(),
+          item('checkout', CupertinoIcons.square_arrow_right, 'Check out',
+              const Color(0xFFB7791F)),
+          item('delete', CupertinoIcons.trash, 'Delete tenant',
+              AppTheme.errorColor),
+        ],
       ],
     );
   }
@@ -772,8 +833,29 @@ class _StatusView {
   const _StatusView(this.label, this.icon, this.color);
 }
 
-_StatusView _status(_TenantRow row) {
+_StatusView _stayStatus(TenantModel tenant) {
+  final date = tenant.checkoutDate;
+  if (date == null) {
+    return tenant.active
+        ? const _StatusView('Active', CupertinoIcons.person, _ink)
+        : const _StatusView('Inactive', CupertinoIcons.person, _muted);
+  }
+  final day = DateFormat('d MMM yyyy').format(date);
+  if (tenant.isCheckedOut) {
+    return _StatusView(
+        'Checked out · $day', CupertinoIcons.square_arrow_right, _muted);
+  }
+  final scheduled = date.isAfter(DateUtils.dateOnly(DateTime.now()));
+  return _StatusView(
+      '${scheduled ? 'Checkout scheduled' : 'Checkout due'} · $day',
+      CupertinoIcons.square_arrow_right,
+      const Color(0xFFB7791F));
+}
+
+_StatusView? _paymentStatus(_TenantRow row) {
   switch (row.pay) {
+    case null:
+      return null;
     case _Pay.overdue:
       final late = -row.daysToDue;
       return _StatusView('Overdue ${late}d · ${_aed(row.due)}',

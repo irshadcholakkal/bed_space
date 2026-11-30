@@ -3,6 +3,9 @@ import 'dart:convert';
 /// Tenant data model
 class TenantModel {
   final String? tenantId;
+
+  /// Shared by each stay created for the same saved customer.
+  final String? customerId;
   final String tenantName;
   final String phone;
   final String buildingId;
@@ -22,8 +25,12 @@ class TenantModel {
   /// They show as upcoming but are never counted as owed.
   final List<MonthlyExtra> monthlyExtras;
 
+  /// Room assignments recorded for this stay in the order they happened.
+  final List<TenantLocation> roomHistory;
+
   TenantModel({
     this.tenantId,
+    this.customerId,
     required this.tenantName,
     required this.phone,
     required this.buildingId,
@@ -37,11 +44,41 @@ class TenantModel {
     this.checkoutDate,
     this.monthlyDiscount = 0,
     this.monthlyExtras = const [],
+    this.roomHistory = const [],
   });
+
+  bool get isCheckedOut => !active && checkoutDate != null;
+
+  List<TenantLocation> get locationHistory {
+    final locations = [
+      ...roomHistory,
+      if (roomHistory.lastOrNull?.matches(this) != true)
+        TenantLocation(
+          buildingId: buildingId,
+          roomId: roomId,
+          bedId: bedId,
+          startedOn: roomHistory.lastOrNull?.startedOn ?? joiningDate,
+          datesEstimated: true,
+        ),
+    ];
+    return [
+      for (var i = 0; i < locations.length; i++)
+        locations[i]._endingOn(i + 1 < locations.length
+            ? (locations[i + 1].datesEstimated
+                ? null
+                : locations[i + 1].startedOn)
+            : (isCheckedOut ? checkoutDate : null)),
+    ];
+  }
+
+  /// Legacy stays serve as their own key when selected for a return.
+  String? get customerKey =>
+      customerId ?? (tenantId?.isNotEmpty == true ? tenantId : null);
 
   Map<String, dynamic> toJson() {
     return {
       'tenant_id': tenantId ?? '',
+      'customer_id': customerId ?? '',
       'tenant_name': tenantName,
       'phone': phone,
       'building_id': buildingId,
@@ -55,12 +92,14 @@ class TenantModel {
       'checkout_date': checkoutDate?.toIso8601String().split('T')[0] ?? '',
       'monthly_discount': monthlyDiscount,
       'monthly_extras': MonthlyExtra.encode(monthlyExtras),
+      'room_history': TenantLocation.encode(roomHistory),
     };
   }
 
   factory TenantModel.fromJson(Map<String, dynamic> json) {
     return TenantModel(
       tenantId: json['tenant_id']?.toString(),
+      customerId: parseCustomerId(json['customer_id']),
       tenantName: json['tenant_name']?.toString() ?? '',
       phone: json['phone']?.toString() ?? '',
       buildingId: json['building_id']?.toString() ?? '',
@@ -81,11 +120,13 @@ class TenantModel {
         return value.isFinite && value > 0 ? value : 0.0;
       }(),
       monthlyExtras: MonthlyExtra.decode(json['monthly_extras']),
+      roomHistory: TenantLocation.decode(json['room_history']),
     );
   }
 
   TenantModel copyWith({
     String? tenantId,
+    String? customerId,
     String? tenantName,
     String? phone,
     String? buildingId,
@@ -99,9 +140,11 @@ class TenantModel {
     DateTime? checkoutDate,
     double? monthlyDiscount,
     List<MonthlyExtra>? monthlyExtras,
+    List<TenantLocation>? roomHistory,
   }) {
     return TenantModel(
       tenantId: tenantId ?? this.tenantId,
+      customerId: customerId ?? this.customerId,
       tenantName: tenantName ?? this.tenantName,
       phone: phone ?? this.phone,
       buildingId: buildingId ?? this.buildingId,
@@ -115,7 +158,103 @@ class TenantModel {
       checkoutDate: checkoutDate ?? this.checkoutDate,
       monthlyDiscount: monthlyDiscount ?? this.monthlyDiscount,
       monthlyExtras: monthlyExtras ?? this.monthlyExtras,
+      roomHistory: roomHistory ?? this.roomHistory,
     );
+  }
+
+  static String? parseCustomerId(Object? value) {
+    final id = value?.toString().trim();
+    return id == null || id.isEmpty ? null : id;
+  }
+}
+
+class TenantLocation {
+  final String buildingId;
+  final String roomId;
+  final String bedId;
+  final String? buildingName;
+  final String? roomName;
+  final String? bedName;
+  final DateTime startedOn;
+  final DateTime? endedOn;
+
+  /// Older rows might contain the location without its original assignment date.
+  final bool datesEstimated;
+
+  const TenantLocation({
+    required this.buildingId,
+    required this.roomId,
+    required this.bedId,
+    this.buildingName,
+    this.roomName,
+    this.bedName,
+    required this.startedOn,
+    this.endedOn,
+    this.datesEstimated = false,
+  });
+
+  bool matches(TenantModel tenant) =>
+      buildingId == tenant.buildingId &&
+      roomId == tenant.roomId &&
+      bedId == tenant.bedId;
+
+  TenantLocation _endingOn(DateTime? date) => TenantLocation(
+        buildingId: buildingId,
+        roomId: roomId,
+        bedId: bedId,
+        buildingName: buildingName,
+        roomName: roomName,
+        bedName: bedName,
+        startedOn: startedOn,
+        endedOn: date != null && !date.isBefore(startedOn) ? date : null,
+        datesEstimated: datesEstimated,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'building_id': buildingId,
+        'room_id': roomId,
+        'bed_id': bedId,
+        if (buildingName != null) 'building_name': buildingName,
+        if (roomName != null) 'room_name': roomName,
+        if (bedName != null) 'bed_name': bedName,
+        'started_on': startedOn.toIso8601String().split('T')[0],
+        if (datesEstimated) 'dates_estimated': true,
+      };
+
+  static TenantLocation? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final date = DateTime.tryParse('${value['started_on']}');
+    if (date == null) return null;
+    return TenantLocation(
+      buildingId: value['building_id']?.toString() ?? '',
+      roomId: value['room_id']?.toString() ?? '',
+      bedId: value['bed_id']?.toString() ?? '',
+      buildingName: value['building_name']?.toString(),
+      roomName: value['room_name']?.toString(),
+      bedName: value['bed_name']?.toString(),
+      startedOn: date,
+      datesEstimated: value['dates_estimated'] == true,
+    );
+  }
+
+  static String encode(Iterable<TenantLocation> locations) =>
+      jsonEncode([for (final location in locations) location.toJson()]);
+
+  static List<TenantLocation> decode(Object? value) {
+    Object? list = value;
+    if (value is String) {
+      if (value.trim().isEmpty) return const [];
+      try {
+        list = jsonDecode(value);
+      } on FormatException {
+        return const [];
+      }
+    }
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (fromJson(item) case final location?) location,
+    ];
   }
 }
 

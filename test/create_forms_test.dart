@@ -233,6 +233,73 @@ void main() {
       expect(event.tenant.rentAmount, 600);
     });
 
+    testWidgets('reuses a saved customer for a new stay', (tester) async {
+      final pastStay = TenantModel(
+        tenantId: 'past-stay',
+        customerId: 'returning-customer',
+        tenantName: 'Ravi Kumar',
+        phone: '+971 50 123 4567',
+        buildingId: 'b1',
+        roomId: 'r1',
+        bedId: 'l2',
+        rentAmount: 450,
+        advanceAmount: 500,
+        joiningDate: DateTime(2020, 2, 10),
+        checkoutDate: DateTime(2020, 4, 10),
+        rentDueDay: 10,
+        active: false,
+        monthlyDiscount: 50,
+        monthlyExtras: [
+          MonthlyExtra(
+              id: 'parking',
+              label: 'Parking',
+              amount: 25,
+              fromMonth: '2020-02'),
+        ],
+      );
+      final seeded = data();
+      final bloc = _Bloc(seeded.copyWith(tenants: [
+        ...seeded.tenants,
+        pastStay,
+        pastStay.copyWith(
+            tenantId: 'another-stay',
+            tenantName: 'Another Customer',
+            phone: '+971 55 765 4321'),
+      ]));
+      addTearDown(bloc.close);
+      await pumpForm(
+          tester,
+          bloc,
+          const AddTenantForm(
+              buildingId: 'b1', roomId: 'r1', bedId: 'u1', rent: 600));
+
+      await tester.tap(find.text('Use saved customer'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).hitTestable(), '50-123');
+      await tester.pump();
+      expect(find.text('Another Customer'), findsNothing);
+      await tester.tap(find.text('Ravi Kumar'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Add tenant'));
+      await tester.pump();
+      final event = bloc.events.whereType<AddTenant>().single;
+      final stay = event.tenant;
+      expect(stay.tenantId, isNot(pastStay.tenantId));
+      expect(stay.customerId, pastStay.customerId);
+      expect(stay.tenantName, pastStay.tenantName);
+      expect(stay.phone, pastStay.phone);
+      expect(stay.active, isTrue);
+      expect(stay.bedId, 'u1');
+      expect(stay.checkoutDate, isNull);
+      expect(stay.joiningDate, DateUtils.dateOnly(DateTime.now()));
+      expect(stay.rentAmount, 600);
+      expect(stay.advanceAmount, 0);
+      expect(stay.monthlyDiscount, 0);
+      expect(stay.monthlyExtras, isEmpty);
+      expect(event.firstRent, 0);
+    });
+
     testWidgets('rejects a phone number that is too short', (tester) async {
       final bloc = _Bloc(data());
       addTearDown(bloc.close);

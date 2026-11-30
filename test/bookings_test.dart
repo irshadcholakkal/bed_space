@@ -47,19 +47,22 @@ void main() {
       roomId: 'room',
       bedType: BedType.lower,
       status: BedStatus.vacant);
-  BookingModel booking({String id = 'booking', DateTime? date}) => BookingModel(
-      bookingId: id,
-      tenantName: 'New tenant',
-      phone: '0501234567',
-      buildingId: 'building',
-      roomId: 'room',
-      bedId: 'bed',
-      moveInDate: date ?? today,
-      rentAmount: 1000,
-      advanceAmount: 200,
-      rentPaid: 500,
-      paymentDate: today,
-      rentDueDay: 1);
+  BookingModel booking(
+          {String id = 'booking', String? customerId, DateTime? date}) =>
+      BookingModel(
+          bookingId: id,
+          customerId: customerId,
+          tenantName: 'New tenant',
+          phone: '0501234567',
+          buildingId: 'building',
+          roomId: 'room',
+          bedId: 'bed',
+          moveInDate: date ?? today,
+          rentAmount: 1000,
+          advanceAmount: 200,
+          rentPaid: 500,
+          paymentDate: today,
+          rentDueDay: 1);
   TenantModel occupant({DateTime? checkout}) => TenantModel(
       tenantId: 'old',
       tenantName: 'Current tenant',
@@ -128,9 +131,12 @@ void main() {
     await legacy.close();
     await LocalDatabaseService.selectWorkspace(workspace);
     local = LocalDatabaseService();
-    expect((await local.getTenants()).single.tenantName, 'Existing tenant');
+    final tenant = (await local.getTenants()).single;
+    expect(tenant.tenantName, 'Existing tenant');
+    expect(tenant.customerId, isNull);
+    expect(tenant.roomHistory, isEmpty);
     expect(await local.getBookings(), isEmpty);
-    expect(await (await local.database).getVersion(), 15);
+    expect(await (await local.database).getVersion(), 16);
     expect(await local.getFailedMutations(), isEmpty);
   });
 
@@ -159,17 +165,28 @@ void main() {
   test('check-in waits for explicit checkout and preserves money exactly once',
       () async {
     await commitTenant(occupant(checkout: today));
-    await local.createBooking(booking());
+    await local.createBooking(booking(customerId: 'saved-customer'));
     await expectLater(local.checkInBooking('booking'), throwsStateError);
     await commitTenant(occupant(checkout: today).copyWith(active: false));
     await local.checkInBooking('booking');
     final active =
         (await local.getTenants()).singleWhere((tenant) => tenant.active);
     expect(active.tenantId, 'booking');
+    expect(active.customerId, 'saved-customer');
+    final location = active.locationHistory.single;
+    expect(location.startedOn, today);
+    expect(location.roomName, 'Room 101');
+    expect(location.datesEstimated, isFalse);
     expect(active.advanceAmount, 200);
     expect((await local.getBeds()).single.status, BedStatus.occupied);
     expect(await local.getPayments(), hasLength(1));
     expect((await local.getBookings()).single.status, BookingStatus.checkedIn);
+    final checkIn = (await local.getMutationQueue())
+        .singleWhere((item) => item['type'] == 'CHECK_IN_BOOKING');
+    final payload = jsonDecode(checkIn['payload'] as String);
+    final syncedTenant = TenantModel.fromJson(payload['tenant']);
+    expect(syncedTenant.customerId, 'saved-customer');
+    expect(syncedTenant.locationHistory.single.startedOn, today);
     await expectLater(local.checkInBooking('booking'), throwsStateError);
     expect(await local.getPayments(), hasLength(1));
   });

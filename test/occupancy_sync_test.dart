@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bed_space/data/models/bed_model.dart';
+import 'package:bed_space/data/models/building_model.dart';
+import 'package:bed_space/data/models/room_model.dart';
 import 'package:bed_space/data/models/tenant_model.dart';
 import 'package:bed_space/data/services/local_database_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,12 +53,13 @@ void main() {
       rentDueDay: 1,
       active: active);
 
-  Future<void> commit(String type, Map<String, dynamic> payload) =>
+  Future<void> commit(String type, Map<String, dynamic> payload,
+          {DateTime? date}) =>
       local.commitMutation({
         'id': 'mutation_${sequence++}',
         'type': type,
         'payload': jsonEncode(payload),
-        'timestamp': DateTime.now().toIso8601String(),
+        'timestamp': (date ?? DateTime.now()).toIso8601String(),
         'retry_count': 0,
       });
 
@@ -104,6 +107,54 @@ void main() {
         await local.saveSnapshot(empty, expectedRevision: revision), isFalse);
     expect(await local.getTenants(), hasLength(1));
     expect((await local.getBeds()).first.status, BedStatus.occupied);
+  });
+
+  test('dated assignments survive checkout, room removal, and queue retries',
+      () async {
+    await commit(
+        'ADD_BUILDING',
+        BuildingModel(
+                buildingId: 'building',
+                buildingName: 'Palm Residence',
+                address: '',
+                totalRooms: 2)
+            .toJson());
+    await local.saveRooms([
+      RoomModel.fromJson({'room_id': 'room', 'room_number': '101'}),
+      RoomModel.fromJson({'room_id': 'room-two', 'room_number': '102'}),
+    ]);
+    await local.upsertBed(BedModel(
+        bedId: 'new',
+        roomId: 'room-two',
+        bedType: BedType.upper,
+        status: BedStatus.vacant));
+    final movedOn = DateTime(2026, 11, 12);
+    final leftOn = DateTime(2026, 11, 24);
+    await commit('ADD_TENANT', tenant().toJson());
+    final moved = tenant(bed: 'new').copyWith(roomId: 'room-two');
+    await commit('UPDATE_TENANT', moved.toJson(), date: movedOn);
+    await commit('UPDATE_TENANT', moved.toJson(), date: movedOn);
+    await commit('UPDATE_TENANT',
+        tenant().copyWith(active: false, checkoutDate: leftOn).toJson(),
+        date: leftOn);
+    await commit('DELETE_ROOM', {'id': 'room'});
+
+    final saved = (await local.getTenants()).single;
+    expect(saved.bedId, 'new');
+    final assignments = saved.locationHistory;
+    expect(assignments.map((row) => row.roomName), ['Room 101', 'Room 102']);
+    expect(
+        assignments.map((row) => row.bedName), ['Lower bed 1', 'Upper bed 1']);
+    expect(assignments.map((row) => row.buildingName),
+        ['Palm Residence', 'Palm Residence']);
+    expect(assignments.map((row) => row.startedOn),
+        [tenant().joiningDate, movedOn]);
+    expect(assignments.map((row) => row.endedOn), [movedOn, leftOn]);
+    final queued = (await local.getMutationQueue())
+        .lastWhere((row) => row['type'] == 'UPDATE_TENANT');
+    final queuedTenant =
+        TenantModel.fromJson(jsonDecode(queued['payload'] as String));
+    expect(queuedTenant.toJson(), saved.toJson());
   });
 
   test(

@@ -1,5 +1,7 @@
+import 'package:bed_space/data/models/booking_model.dart';
 import 'package:bed_space/data/models/expense_model.dart';
 import 'package:bed_space/data/models/payment_model.dart';
+import 'package:bed_space/data/models/tenant_history.dart';
 import 'package:bed_space/data/models/tenant_ledger.dart';
 import 'package:bed_space/data/models/tenant_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
@@ -46,6 +48,26 @@ class _Bloc extends ManagementBloc {
 }
 
 void main() {
+  test('legacy stays require an unambiguous name and phone match', () {
+    final selected = _tenant().copyWith(customerId: 'customer-a');
+    final legacy = _tenant().copyWith(
+        tenantId: 'old',
+        tenantName: ' Ravi  Kumar ',
+        phone: '+971 50 000 0000');
+    final noPhone = _tenant().copyWith(tenantId: 'no-phone', phone: '');
+    final distinct =
+        _tenant().copyWith(tenantId: 'different', phone: '0501111111');
+    TenantHistory history(List<TenantModel> tenants) =>
+        TenantHistory.forCustomer(
+            selected: selected, tenants: tenants, bookings: const []);
+
+    expect(history([selected, legacy, noPhone, distinct]).records.keys,
+        unorderedEquals(['t1', 'old']));
+    final otherCustomer =
+        _tenant().copyWith(tenantId: 'other', customerId: 'customer-b');
+    expect(history([selected, legacy, otherCustomer]).records.keys, ['t1']);
+  });
+
   group('ledger', () {
     test('months are prorated and add up with payments and discounts', () {
       final ledger = TenantLedger.build(
@@ -107,12 +129,14 @@ void main() {
 
   group('screen', () {
     Future<_Bloc> pump(WidgetTester tester, List<PaymentModel> payments,
-        {Size size = const Size(400, 1400), double text = 1}) async {
+        {Size size = const Size(400, 1400),
+        double text = 1,
+        ManagementLoaded? data}) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final bloc =
-          _Bloc(ManagementLoaded(tenants: [_tenant()], payments: payments));
+      final bloc = _Bloc(
+          data ?? ManagementLoaded(tenants: [_tenant()], payments: payments));
       addTearDown(bloc.close);
       await tester.pumpWidget(BlocProvider<ManagementBloc>.value(
           value: bloc,
@@ -144,6 +168,105 @@ void main() {
       ]);
       expect(find.text('All paid up'), findsOneWidget);
       expect(find.text('Remind'), findsNothing);
+    });
+
+    testWidgets('history shows dated rooms, payments and refunds across stays',
+        (tester) async {
+      TenantLocation location(String id, String label, DateTime start) =>
+          TenantLocation(
+              buildingId: 'b',
+              roomId: id,
+              bedId: 'bed-$id',
+              buildingName: 'Palm Residence',
+              roomName: label,
+              bedName: 'Lower bed 1',
+              startedOn: start);
+      final previous = _tenant(joined: DateTime(2026, 6, 1), deposit: 200)
+          .copyWith(
+              tenantId: 'previous',
+              customerId: 'customer',
+              roomId: 'a',
+              bedId: 'bed-a',
+              active: false,
+              checkoutDate: DateTime(2026, 6, 30),
+              roomHistory: [location('a', 'Room 101', DateTime(2026, 6, 1))]);
+      final current = _tenant().copyWith(
+          customerId: 'customer',
+          roomId: 'c',
+          bedId: 'bed-c',
+          roomHistory: [
+            location('b', 'Room 202', DateTime(2026, 9, 16)),
+            location('c', 'Room 303', DateTime(2026, 10, 18)),
+          ]);
+      final similarContact =
+          _tenant().copyWith(tenantId: 'stranger', customerId: 'stranger');
+      final booking = BookingModel(
+          bookingId: previous.tenantId!,
+          customerId: 'customer',
+          tenantName: previous.tenantName,
+          phone: previous.phone,
+          buildingId: previous.buildingId,
+          roomId: previous.roomId,
+          bedId: previous.bedId,
+          moveInDate: previous.joiningDate,
+          rentAmount: 1000,
+          advanceAmount: 200,
+          rentPaid: 425,
+          paymentDate: DateTime(2026, 5, 28),
+          rentDueDay: 5,
+          status: BookingStatus.checkedIn);
+      final extra = PaymentModel(
+          tenantId: 't1',
+          label: 'Parking',
+          amount: 80,
+          paidDate: DateTime(2026, 11, 8),
+          paymentMonth: '2026-11');
+      final unrelated = PaymentModel(
+          tenantId: 'stranger',
+          amount: 999,
+          paidDate: DateTime(2026, 11, 9),
+          paymentMonth: '2026-11');
+      await pump(tester, [],
+          size: const Size(400, 1700),
+          data: ManagementLoaded(tenants: [
+            current,
+            previous,
+            similarContact
+          ], bookings: [
+            booking
+          ], payments: [
+            booking.rentPayment!,
+            extra,
+            unrelated
+          ], expenses: [
+            ExpenseModel(
+                roomId: 'a',
+                tenantId: 'previous',
+                expenseType: ExpenseType.refund,
+                amount: 150,
+                date: DateTime(2026, 6, 30)),
+          ]));
+
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Room history'), findsOneWidget);
+      expect(find.text('Room 303'), findsOneWidget);
+      expect(find.textContaining('From 18 Oct 2026'), findsOneWidget);
+      expect(find.textContaining('16 Sep 2026 – 18 Oct 2026'), findsOneWidget);
+      expect(find.text('Room 101'), findsOneWidget);
+      expect(find.textContaining('1 Jun 2026 – 30 Jun 2026'), findsOneWidget);
+      expect(find.text('Payment history'), findsOneWidget);
+      expect(find.text('Rent payment · AED 425'), findsOneWidget);
+      expect(find.text('Parking · AED 80'), findsOneWidget);
+      expect(find.text('Refund · AED 150'), findsOneWidget);
+      expect(find.text('Deposit · AED 200'), findsOneWidget);
+      expect(find.textContaining('8 Nov 2026'), findsOneWidget);
+      expect(find.textContaining('28 May 2026'), findsNWidgets(2));
+      expect(find.textContaining('AED 999'), findsNothing);
+      expect(tester.getTopLeft(find.text('Parking · AED 80')).dy,
+          lessThan(tester.getTopLeft(find.text('Refund · AED 150')).dy));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('recording picks the oldest open month and its amount',
@@ -182,6 +305,12 @@ void main() {
     testWidgets('fits a small phone with large text', (tester) async {
       await pump(tester, [_pay(500, '2026-09')],
           size: const Size(320, 640), text: 1.5);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+      expect(find.text('Room history'), findsOneWidget);
+      expect(find.textContaining('Room assignment date not recorded'),
+          findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

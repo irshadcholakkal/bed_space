@@ -117,6 +117,11 @@ async function storage(owner: string) {
 }
 
 function sheetApi(sheet: string, token: string) {
+  type TabProperties = {
+    title: string;
+    sheetId: number;
+    gridProperties?: { columnCount: number };
+  };
   const root = `https://sheets.googleapis.com/v4/spreadsheets/${
     encodeURIComponent(sheet)
   }`;
@@ -138,6 +143,19 @@ function sheetApi(sheet: string, token: string) {
       );
     }
     return await reply.json();
+  }
+  let metadata: Promise<Map<string, TabProperties>> | undefined;
+  function sheetTabs() {
+    return metadata ??= request(
+      "?fields=sheets.properties(sheetId,title,gridProperties(columnCount))",
+    ).then((result) =>
+      new Map<string, TabProperties>(
+        result.sheets.map(({ properties }: { properties: TabProperties }) => [
+          properties.title,
+          properties,
+        ]),
+      )
+    );
   }
   return {
     request,
@@ -166,21 +184,62 @@ function sheetApi(sheet: string, token: string) {
         data,
       });
     },
+    async prepareOccupancyTabs() {
+      const tabs = await sheetTabs();
+      const requiredColumns = [
+        {
+          title: "Tenants",
+          count: 16,
+          range: "Tenants!O1:P1",
+          headers: ["customer_id", "room_history"],
+        },
+        {
+          title: "Bookings",
+          count: 15,
+          range: "Bookings!O1",
+          headers: ["customer_id"],
+        },
+      ];
+      const expansions = [];
+      for (const required of requiredColumns) {
+        const tab = tabs.get(required.title);
+        const count = tab?.gridProperties?.columnCount;
+        if (!tab || count === undefined) {
+          throw new RequestError("A required Sheet tab is missing.", 502);
+        }
+        if (count < required.count) {
+          expansions.push({
+            appendDimension: {
+              sheetId: tab.sheetId,
+              dimension: "COLUMNS",
+              length: required.count - count,
+            },
+          });
+        }
+      }
+      if (expansions.length > 0) {
+        await request(":batchUpdate", "POST", { requests: expansions });
+      }
+      const headers = await this.read(
+        ...requiredColumns.map((required) => required.range),
+      );
+      const updates = requiredColumns.flatMap((required, index) =>
+        required.headers.every((header, col) =>
+          headers[index][0]?.[col] === header
+        )
+          ? []
+          : [{ range: required.range, values: [required.headers] }]
+      );
+      if (updates.length > 0) await this.update(updates);
+    },
     async addCheckedInTenant(
       tenant: Row,
       bedIndex: number,
       bookingIndex: number,
     ) {
-      const metadata = await request(
-        "?fields=sheets.properties(sheetId,title)",
-      );
-      const ids = new Map<string, number>(metadata.sheets.map(
-        (
-          { properties }: { properties: { title: string; sheetId: number } },
-        ) => [properties.title, properties.sheetId],
-      ));
+      const tabs = await sheetTabs();
       for (const tab of ["Tenants", "Beds", "Bookings"]) {
-        if (!ids.has(tab)) {
+        if (!tabs.has(tab)) {
           throw new RequestError("A required Sheet tab is missing.", 502);
         }
       }
@@ -200,7 +259,11 @@ function sheetApi(sheet: string, token: string) {
         value: string,
       ) => ({
         updateCells: {
-          start: { sheetId: ids.get(tab), rowIndex: row, columnIndex: column },
+          start: {
+            sheetId: tabs.get(tab)?.sheetId,
+            rowIndex: row,
+            columnIndex: column,
+          },
           rows: [cells([value])],
           fields: "userEnteredValue",
         },
@@ -209,7 +272,7 @@ function sheetApi(sheet: string, token: string) {
         requests: [
           {
             appendCells: {
-              sheetId: ids.get("Tenants"),
+              sheetId: tabs.get("Tenants")?.sheetId,
               rows: [cells(tenant)],
               fields: "userEnteredValue",
             },
@@ -756,22 +819,118 @@ async function perform(
   }
 }
 
+type RoomAssignment = {
+  building_id: string;
+  room_id: string;
+  bed_id: string;
+  building_name?: string;
+  room_name?: string;
+  bed_name?: string;
+  started_on: string;
+  dates_estimated?: boolean;
+};
+
+const roomTypeLabels: Record<string, string> = {
+  partition: "Partition",
+  studio: "Studio",
+  wholeRoom: "Whole room",
+  flat: "Flat",
+};
+
+function recordRoomAssignment(
+  buildings: Row[],
+  rooms: Row[],
+  beds: Row[],
+  [buildingId, roomId, bedId]: Row,
+  startedOn: string,
+  datesEstimated = false,
+): RoomAssignment {
+  const building = buildings[find(buildings, buildingId)];
+  const room = rooms[find(rooms, roomId)];
+  const bed = beds[find(beds, bedId)];
+  const parent = room?.[10] ? rooms[find(rooms, room[10])] : undefined;
+  const roomLabel = (value: Row, parentRoom?: Row) => {
+    const type = roomTypeLabels[String(value[13])] ??
+      (value[10] && parentRoom?.[13] !== "flat" ? "Subroom" : "Room");
+    return `${type} ${value[2]}`;
+  };
+  const roomName = room
+    ? (parent ? `${roomLabel(parent)} / ${roomLabel(room, parent)}` : roomLabel(room))
+    : undefined;
+  let bedName = roomTypeLabels[String(room?.[13])];
+  if (!bedName && bed) {
+    const isLower = String(bed[2]).toUpperCase() === "LOWER";
+    const sameType = beds.filter((value) =>
+      value[0] && value[1] === bed[1] && value[2] === bed[2]
+    );
+    bedName = `${isLower ? "Lower" : "Upper"} bed ${sameType.indexOf(bed) + 1}`;
+  }
+  return {
+    building_id: String(buildingId ?? ""),
+    room_id: String(roomId ?? ""),
+    bed_id: String(bedId ?? ""),
+    building_name: building ? String(building[1] ?? "") : undefined,
+    room_name: roomName,
+    bed_name: bedName,
+    started_on: startedOn,
+    ...(datesEstimated ? { dates_estimated: true } : {}),
+  };
+}
+
+function readRoomAssignments(row: Row): RoomAssignment[] {
+  try {
+    const assignments = JSON.parse(String(row[15] ?? "[]"));
+    if (Array.isArray(assignments)) {
+      return assignments.filter((entry): entry is RoomAssignment =>
+        typeof entry === "object" && entry !== null &&
+        datePattern.test(entry.started_on)
+      );
+    }
+  } catch {
+    // An older or manually edited Sheet can have an empty or malformed cell.
+  }
+  return [];
+}
+
 async function updateOccupancy(
   sheet: Sheet,
   action: string,
   operation: string,
   details: Input,
 ) {
-  const [rooms, beds, tenants, bookings] = await sheet.read(
+  await sheet.prepareOccupancyTabs();
+  const [rooms, beds, tenants, bookings, buildings] = await sheet.read(
     "Rooms!A2:N",
     "Beds!A2:D",
-    "Tenants!A2:L",
-    "Bookings!A2:N",
+    "Tenants!A2:P",
+    "Bookings!A2:O",
+    "Buildings!A2:B",
   );
   const bookingIndex = find(bookings, details.booking);
   const booking = bookings[bookingIndex];
   const tenantIndex = find(tenants, details.tenant);
   const tenant = tenants[tenantIndex];
+
+  function historyWithCurrentAssignment(row: Row) {
+    const assignments = readRoomAssignments(row);
+    const current = assignments.at(-1);
+    if (
+      current?.building_id !== String(row[3]) ||
+      current?.room_id !== String(row[4]) ||
+      current?.bed_id !== String(row[5])
+    ) {
+      const joined = String(row[8] ?? "");
+      assignments.push(recordRoomAssignment(
+        buildings,
+        rooms,
+        beds,
+        row.slice(3, 6),
+        current?.started_on ?? (datePattern.test(joined) ? joined : dubaiDay()),
+        true,
+      ));
+    }
+    return assignments;
+  }
 
   function vacantBed(id: unknown, bookingId?: unknown, tenantId?: unknown) {
     const index = find(beds, id);
@@ -813,7 +972,7 @@ async function updateOccupancy(
     if (!Number.isFinite(rent) || rent <= 0) {
       throw new RequestError("The owner needs to set the rent for this bed.");
     }
-    await sheet.append("Bookings!A:N", [
+    await sheet.append("Bookings!A:O", [
       operation,
       name,
       phone,
@@ -828,6 +987,7 @@ async function updateOccupancy(
       1,
       "reserved",
       0,
+      operation,
     ]);
   } else if (action === "check_in") {
     if (
@@ -841,6 +1001,13 @@ async function updateOccupancy(
     }
     const { index } = vacantBed(booking[5], booking[0], booking[0]);
     if (find(tenants, booking[0]) < 0) {
+      const assignment = recordRoomAssignment(
+        buildings,
+        rooms,
+        beds,
+        booking.slice(3, 6),
+        String(booking[6]),
+      );
       await sheet.addCheckedInTenant(
         [
           ...booking.slice(0, 6),
@@ -850,6 +1017,10 @@ async function updateOccupancy(
           booking[11],
           "TRUE",
           "",
+          0,
+          "[]",
+          booking[14] || booking[0],
+          JSON.stringify([assignment]),
         ],
         index,
         bookingIndex,
@@ -878,6 +1049,10 @@ async function updateOccupancy(
         range: `Tenants!K${tenantIndex + 2}:L${tenantIndex + 2}`,
         values: [["FALSE", checkout]],
       },
+      {
+        range: `Tenants!P${tenantIndex + 2}`,
+        values: [[JSON.stringify(historyWithCurrentAssignment(tenant))]],
+      },
       ...(index >= 0 && !stillOccupied
         ? [{ range: `Beds!D${index + 2}`, values: [["VACANT"]] }]
         : []),
@@ -889,6 +1064,16 @@ async function updateOccupancy(
     if (tenant[5] === details.bed) return;
     const { index, bed, room } = vacantBed(details.bed);
     const oldIndex = find(beds, tenant[5]);
+    const assignments = historyWithCurrentAssignment(tenant);
+    const lastDate = assignments.at(-1)!.started_on;
+    const today = dubaiDay();
+    assignments.push(recordRoomAssignment(
+      buildings,
+      rooms,
+      beds,
+      [room[1], room[0], bed[0]],
+      lastDate > today ? lastDate : today,
+    ));
     const stillOccupied = tenants.some((row) =>
       row[0] && row[0] !== tenant[0] && row[5] === tenant[5] && active(row)
     );
@@ -896,6 +1081,10 @@ async function updateOccupancy(
       {
         range: `Tenants!D${tenantIndex + 2}:F${tenantIndex + 2}`,
         values: [[room[1], room[0], bed[0]]],
+      },
+      {
+        range: `Tenants!P${tenantIndex + 2}`,
+        values: [[JSON.stringify(assignments)]],
       },
       { range: `Beds!D${index + 2}`, values: [["OCCUPIED"]] },
       ...(oldIndex >= 0 && !stillOccupied

@@ -8,6 +8,7 @@ import '../../data/models/bed_model.dart';
 import '../../data/models/booking_model.dart';
 import '../../data/models/building_model.dart';
 import '../../data/models/room_model.dart';
+import '../../data/models/tenant_model.dart';
 import '../../data/repositories/management_repository.dart';
 import '../blocs/management/management_bloc.dart';
 import '../theme/app_theme.dart';
@@ -15,6 +16,7 @@ import 'add_tenant_form.dart'
     show ChosenBedCard, FormNote, bedLabel, bedRent, freeBedPicker, ordinalDay;
 import 'error_info.dart';
 import 'form_sheet.dart';
+import 'returning_tenant_picker.dart';
 
 /// Reserve a bed for someone moving in later. [bedId] preselects a bed
 /// (from a room or a free-bed card).
@@ -43,6 +45,7 @@ String _amount(double value) => value == value.roundToDouble()
 class _BookingFormState extends State<_BookingForm> {
   final _name = TextEditingController();
   final _phone = TextEditingController();
+  String? _customerId;
   final _rent = TextEditingController();
   final _advance = TextEditingController();
   final _rentPaid = TextEditingController();
@@ -81,6 +84,24 @@ class _BookingFormState extends State<_BookingForm> {
   void _clearError() {
     if (_error != null) setState(() => _error = null);
   }
+
+  Future<void> _useSavedCustomer(List<TenantModel> tenants) async {
+    final tenant = await pickReturningTenant(context, tenants);
+    if (!mounted || tenant == null) return;
+    setState(() {
+      _name.text = tenant.tenantName;
+      _phone.text = tenant.phone;
+      _customerId = tenant.customerKey;
+      _error = null;
+    });
+  }
+
+  void _clearSavedCustomer() => setState(() {
+        _customerId = null;
+        _name.clear();
+        _phone.clear();
+        _error = null;
+      });
 
   /// When an occupied bed frees up: the last scheduled checkout on it, or
   /// null when it is free now. Beds that never free up are not bookable.
@@ -152,6 +173,7 @@ class _BookingFormState extends State<_BookingForm> {
     try {
       await widget.repository.addBooking(BookingModel(
           bookingId: const Uuid().v4(),
+          customerId: _customerId,
           tenantName: _name.text.trim(),
           phone: _phone.text.trim(),
           buildingId: room!.buildingId,
@@ -305,6 +327,24 @@ class _BookingFormState extends State<_BookingForm> {
               ],
             ),
             FormSection(title: '3 · Guest', children: [
+              if (state.tenants.any((tenant) => !tenant.active))
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed:
+                        _saving ? null : () => _useSavedCustomer(state.tenants),
+                    icon: const Icon(CupertinoIcons.person),
+                    label: const Text('Use saved customer'),
+                  ),
+                ),
+              if (_customerId != null)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: _saving ? null : _clearSavedCustomer,
+                    child: const Text('Clear saved customer'),
+                  ),
+                ),
               TextField(
                 controller: _name,
                 enabled: !_saving,

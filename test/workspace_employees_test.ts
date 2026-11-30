@@ -9,7 +9,7 @@ function expect(value: unknown, message: string) {
   if (!value) throw new Error(message);
 }
 
-Deno.test("employee permissions isolate Sheets access and a rent retry keeps one payment", async () => {
+Deno.test("employee permissions isolate Sheets access and retries preserve payments and assignments", async () => {
   let handler!: (request: Request) => Promise<Response>;
   const serve = Deno.serve;
   const nativeFetch = globalThis.fetch;
@@ -28,6 +28,34 @@ Deno.test("employee permissions isolate Sheets access and a rent retry keeps one
   let member: Record<string, unknown> | undefined;
   const activities = new Map<string, Record<string, unknown>>();
   const payments: unknown[][] = [];
+  const tenantRow: unknown[] = [
+    "tenant",
+    "Tenant",
+    "private phone",
+    "building",
+    "room-101",
+    "old-bed",
+    "900",
+    "50",
+    "2026-01-01",
+    1,
+    true,
+  ];
+  const beds = [
+    ["old-bed", "room-101", "LOWER", "OCCUPIED"],
+    ["new-bed", "room-102", "UPPER", "VACANT"],
+  ];
+  const rooms = [
+    ["room-101", "building", "101"],
+    ["room-102", "building", "102"],
+  ];
+  const tabs = [
+    { title: "Tenants", sheetId: 10, gridProperties: { columnCount: 14 } },
+    { title: "Bookings", sheetId: 11, gridProperties: { columnCount: 14 } },
+    { title: "Beds", sheetId: 12, gridProperties: { columnCount: 4 } },
+  ];
+  const headers = new Map<string, unknown[]>();
+  let gridExpansions = 0;
   let googleRequests = 0;
   let blocked = false;
   try {
@@ -84,24 +112,63 @@ Deno.test("employee permissions isolate Sheets access and a rent retry keeps one
           return Response.json({});
         }
         if (url.pathname.endsWith(":batchGet")) {
+          const ranges = url.searchParams.getAll("ranges");
+          expect(
+            !ranges.some((range) =>
+              (range === "Tenants!A2:P" || range === "Tenants!O1:P1") &&
+              tabs[0].gridProperties.columnCount < 16 ||
+              (range === "Bookings!A2:O" || range === "Bookings!O1") &&
+              tabs[1].gridProperties.columnCount < 15
+            ),
+            "Employee action read beyond the legacy grid",
+          );
           return Response.json({
-            valueRanges: url.searchParams.getAll("ranges").map((range) => ({
-              values: range.startsWith("Tenants")
-                ? [[
-                  "tenant",
-                  "Tenant",
-                  "private phone",
-                  "",
-                  "",
-                  "",
-                  "900",
-                  "50",
-                  "2026-01-01",
-                  1,
-                  true,
-                ]]
-                : payments,
+            valueRanges: ranges.map((range) => ({
+              values: headers.has(range) ? [headers.get(range)]
+                : range === "Tenants!O1:P1" || range === "Bookings!O1" ? []
+                : range.startsWith("Tenants") ? [tenantRow]
+                : range.startsWith("Buildings") ? [["building", "Palm"]]
+                : range.startsWith("Rooms") ? rooms
+                : range.startsWith("Beds") ? beds
+                : range.startsWith("Payments") ? payments
+                : [],
             })),
+          });
+        }
+        if (url.pathname.endsWith("/values:batchUpdate")) {
+          for (const { range, values } of json().data) {
+            if (range === "Tenants!O1:P1" || range === "Bookings!O1") {
+              headers.set(range, values[0]);
+            } else if (range === "Tenants!D2:F2") {
+              tenantRow.splice(3, 3, ...values[0]);
+            }
+            else if (range === "Tenants!K2:L2") {
+              tenantRow[10] = values[0][0];
+              tenantRow[11] = values[0][1];
+            } else if (range === "Tenants!P2") tenantRow[15] = values[0][0];
+            else if (range === "Beds!D2") beds[0][3] = values[0][0];
+            else if (range === "Beds!D3") beds[1][3] = values[0][0];
+            else throw new Error(`Unexpected write ${range}`);
+          }
+          return Response.json({});
+        }
+        if (url.pathname.endsWith(":batchUpdate")) {
+          gridExpansions++;
+          for (const { appendDimension } of json().requests) {
+            const tab = tabs.find((item) =>
+              item.sheetId === appendDimension.sheetId
+            );
+            expect(
+              tab && appendDimension.dimension === "COLUMNS",
+              "Expected an additive grid expansion",
+            );
+            tab!.gridProperties.columnCount += appendDimension.length;
+          }
+          return Response.json({});
+        }
+        if (url.searchParams.has("fields")) {
+          return Response.json({
+            sheets: tabs.map((properties) => ({ properties })),
           });
         }
         return Response.json({ spreadsheetId: "owner-sheet" });
@@ -301,6 +368,58 @@ Deno.test("employee permissions isolate Sheets access and a rent retry keeps one
       details?.original?.amount === 400 && details?.reason === "Wrong payment",
       "Missing void audit details",
     );
+    expect(
+      (await call("owner", "update", {
+        id: membership,
+        permissions: ["bookings"],
+      })).ok,
+      "Booking permission update failed",
+    );
+    const assignment = {
+      workspace: membership,
+      operation: "00000000-0000-0000-0000-000000000006",
+      tenant: "tenant",
+      bed: "new-bed",
+    };
+    expect(
+      (await call("employee", "assign_bed", assignment)).ok,
+      "Bed assignment failed",
+    );
+    expect((await call("employee", "assign_bed", assignment)).ok, "Retry failed");
+    expect(
+      gridExpansions === 1 &&
+        tabs[0].gridProperties.columnCount === 16 &&
+        tabs[1].gridProperties.columnCount === 15 &&
+        headers.get("Tenants!O1:P1")?.join(",") === "customer_id,room_history" &&
+        headers.get("Bookings!O1")?.[0] === "customer_id",
+      "Legacy grids and headers were not prepared before assignment",
+    );
+    const assignments = JSON.parse(String(tenantRow[15]));
+    expect(tenantRow[5] === "new-bed", "Tenant still assigned to the old bed");
+    expect(
+      assignments.length === 2 &&
+        assignments[0].room_name === "Room 101" &&
+        assignments[0].dates_estimated === true &&
+        assignments[1].room_name === "Room 102" &&
+        assignments[1].building_name === "Palm" &&
+        assignments[1].bed_name === "Upper bed 1" &&
+        /^\d{4}-\d\d-\d\d$/.test(assignments[1].started_on),
+      "Transfer did not preserve and date both assignments",
+    );
+    expect(
+      (await call("employee", "check_out", {
+        workspace: membership,
+        tenant: "tenant",
+        operation: "00000000-0000-0000-0000-000000000007",
+      })).ok,
+      "Checkout failed",
+    );
+    expect(
+      tenantRow[10] === "FALSE" && beds[1][3] === "VACANT" &&
+        JSON.stringify(assignments) === tenantRow[15],
+      "Checkout changed the assignment history",
+    );
+    expect(gridExpansions === 1, "Checkout expanded an up-to-date grid");
     blocked = true;
     expect(
       (await call("employee", "data", { workspace: membership })).status ===

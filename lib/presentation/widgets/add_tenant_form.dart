@@ -12,6 +12,7 @@ import '../blocs/management/management_bloc.dart';
 import '../screens/rooms_screen.dart' show naturalCompare;
 import '../theme/app_theme.dart';
 import 'form_sheet.dart';
+import 'returning_tenant_picker.dart';
 
 /// Move a tenant into a free bed or unit.
 void showAddTenantForm(
@@ -20,6 +21,7 @@ void showAddTenantForm(
   String? roomId,
   String? bedId,
   double? rent,
+  TenantModel? returningTenant,
 }) {
   final bloc = context.read<ManagementBloc>();
   bloc
@@ -33,7 +35,8 @@ void showAddTenantForm(
               buildingId: buildingId,
               roomId: roomId,
               bedId: bedId,
-              rent: rent)));
+              rent: rent,
+              returningTenant: returningTenant)));
 }
 
 String ordinalDay(int day) {
@@ -58,16 +61,26 @@ class AddTenantForm extends StatefulWidget {
   final String? roomId;
   final String? bedId;
   final double? rent;
-  const AddTenantForm(
-      {super.key, this.buildingId, this.roomId, this.bedId, this.rent});
+  final TenantModel? returningTenant;
+  const AddTenantForm({
+    super.key,
+    this.buildingId,
+    this.roomId,
+    this.bedId,
+    this.rent,
+    this.returningTenant,
+  });
 
   @override
   State<AddTenantForm> createState() => _AddTenantFormState();
 }
 
 class _AddTenantFormState extends State<AddTenantForm> {
-  final _name = TextEditingController();
-  final _phone = TextEditingController();
+  late final _name =
+      TextEditingController(text: widget.returningTenant?.tenantName);
+  late final _phone =
+      TextEditingController(text: widget.returningTenant?.phone);
+  late String? _customerId = widget.returningTenant?.customerKey;
   late final _rent = TextEditingController(
       text: widget.rent == null ? '' : _amountText(widget.rent!));
   final _advance = TextEditingController();
@@ -102,6 +115,24 @@ class _AddTenantFormState extends State<AddTenantForm> {
   void _clearError() {
     if (_error != null) setState(() => _error = null);
   }
+
+  Future<void> _useSavedCustomer(List<TenantModel> tenants) async {
+    final tenant = await pickReturningTenant(context, tenants);
+    if (!mounted || tenant == null) return;
+    setState(() {
+      _name.text = tenant.tenantName;
+      _phone.text = tenant.phone;
+      _customerId = tenant.customerKey;
+      _error = null;
+    });
+  }
+
+  void _clearSavedCustomer() => setState(() {
+        _customerId = null;
+        _name.clear();
+        _phone.clear();
+        _error = null;
+      });
 
   /// Rent owed for the move-in month (prorated when they join mid-month).
   double? _firstMonthRent() {
@@ -169,6 +200,7 @@ class _AddTenantFormState extends State<AddTenantForm> {
     }
     context.read<ManagementBloc>().add(AddTenant(
         TenantModel(
+          customerId: _customerId,
           tenantName: _name.text.trim(),
           phone: _phone.text.trim(),
           buildingId: _buildingId!,
@@ -195,8 +227,9 @@ class _AddTenantFormState extends State<AddTenantForm> {
         final buildings = data?.buildings ?? const <BuildingModel>[];
         final rooms = data?.rooms ?? <RoomModel>[];
         final beds = data?.beds ?? <BedModel>[];
+        final tenants = data?.tenants ?? const <TenantModel>[];
         final occupied = {
-          for (final tenant in data?.tenants ?? const <TenantModel>[])
+          for (final tenant in tenants)
             if (tenant.active) tenant.bedId
         };
         bool free(BedModel bed) =>
@@ -267,6 +300,17 @@ class _AddTenantFormState extends State<AddTenantForm> {
               ],
             ),
             FormSection(title: '2 · Tenant', children: [
+              if (tenants.any((tenant) => !tenant.active))
+                OutlinedButton.icon(
+                  onPressed: () => _useSavedCustomer(tenants),
+                  icon: const Icon(CupertinoIcons.person_crop_circle),
+                  label: const Text('Use saved customer'),
+                ),
+              if (_customerId != null)
+                TextButton(
+                  onPressed: _clearSavedCustomer,
+                  child: const Text('Clear saved customer'),
+                ),
               TextField(
                 controller: _name,
                 textCapitalization: TextCapitalization.words,

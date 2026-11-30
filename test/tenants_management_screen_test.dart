@@ -4,6 +4,7 @@ import 'package:bed_space/data/models/tenant_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
 import 'package:bed_space/presentation/screens/tenants_management_screen.dart';
+import 'package:bed_space/presentation/widgets/add_tenant_form.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,10 +48,11 @@ void main() {
     _tenant('late', 'Amir Late', '0502220000', dueDay: 1),
     _tenant('leaving', 'Mona Leaving', '0503330000',
         dueDay: lastDay, checkout: DateTime(now.year + 1)),
-    TenantModel.fromJson({
-      ..._tenant('gone', 'Old Tenant', '0', dueDay: 1).toJson(),
-      'active': 'FALSE',
-    }),
+    _tenant('gone', 'Old Tenant', '0504440000',
+            dueDay: 1, checkout: DateTime(now.year - 1, 12, 31))
+        .copyWith(active: false),
+    _tenant('inactive', 'Inactive Tenant', '0505550000', dueDay: 1)
+        .copyWith(active: false),
   ];
 
   Future<void> pump(WidgetTester tester, Size size) async {
@@ -70,7 +72,7 @@ void main() {
                   bedId: t.bedId,
                   roomId: 'parent',
                   bedType: BedType.lower,
-                  status: BedStatus.occupied),
+                  status: t.active ? BedStatus.occupied : BedStatus.vacant),
           ],
           tenants: tenants,
           payments: [
@@ -91,20 +93,21 @@ void main() {
   }
 
   for (final size in [const Size(360, 1400), const Size(1440, 1000)]) {
-    testWidgets('lists active tenants, most urgent first, at $size',
+    testWidgets('lists all tenants with their stay statuses at $size',
         (tester) async {
       await pump(tester, size);
       expect(tester.takeException(), isNull);
-      expect(find.text('Old Tenant'), findsNothing);
-      // 3 living here now; 4 on record including the one who checked out.
+      expect(find.text('All (5)'), findsOneWidget);
+      expect(find.text('Old Tenant'), findsOneWidget);
+      expect(find.textContaining('Checked out · '), findsOneWidget);
       final counts = find.byKey(const ValueKey('tenant-counts'));
       expect(find.descendant(of: counts, matching: find.text('3')),
           findsOneWidget);
       expect(find.descendant(of: counts, matching: find.text('Active')),
           findsOneWidget);
-      expect(find.text('4 total'), findsOneWidget);
+      expect(find.text('5 total'), findsOneWidget);
       expect(find.text('Paid this month'), findsOneWidget);
-      expect(find.textContaining('Leaves'), findsOneWidget);
+      expect(find.textContaining('Checkout scheduled · '), findsOneWidget);
 
       final names = ['Amir Late', 'Mona Leaving', 'Zara Paid'];
       final tops = [for (final n in names) tester.getTopLeft(find.text(n)).dy];
@@ -135,6 +138,11 @@ void main() {
     expect(find.text('Mona Leaving'), findsOneWidget);
     expect(find.text('Zara Paid'), findsNothing);
 
+    await tapChip(tester, 'Inactive');
+    expect(find.text('Inactive Tenant'), findsOneWidget);
+    expect(find.text('Inactive'), findsOneWidget);
+    expect(find.text('Old Tenant'), findsNothing);
+
     await tapChip(tester, 'All');
     await tester.enterText(find.byType(TextField), '050-222');
     await tester.pump();
@@ -147,5 +155,42 @@ void main() {
     await tester.tap(find.text('Reset filters'));
     await tester.pump();
     expect(find.text('Zara Paid'), findsOneWidget);
+  });
+
+  testWidgets('finds a checked-out tenant and starts a return check-in',
+      (tester) async {
+    await pump(tester, const Size(400, 1200));
+
+    await tester.enterText(find.byType(TextField), '050-444');
+    await tester.pump();
+    expect(find.text('Old Tenant'), findsOneWidget);
+    expect(find.text('0504440000'), findsOneWidget);
+    expect(find.text('Mona Leaving'), findsNothing);
+
+    await tapChip(tester, 'Checked out');
+    expect(find.text('Old Tenant'), findsOneWidget);
+    expect(find.text('Mona Leaving'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), 'nobody');
+    await tester.pump();
+    expect(find.text('Old Tenant'), findsNothing);
+    await tester.enterText(find.byType(TextField), '050-444');
+    await tester.pump();
+    expect(find.text('Old Tenant'), findsOneWidget);
+
+    await tester.tap(find.text('Check in again'));
+    await tester.pumpAndSettle();
+    final form = find.byType(AddTenantForm);
+    expect(form, findsOneWidget);
+    expect(find.descendant(of: form, matching: find.text('Old Tenant')),
+        findsOneWidget);
+    expect(find.descendant(of: form, matching: find.text('0504440000')),
+        findsOneWidget);
+    expect(
+        find.text('Choose a building to see its free beds.'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('building-b1')));
+    await tester.pumpAndSettle();
+    final oldBed = find.byKey(const ValueKey('bed-bed-gone'));
+    expect(tester.widget<ChoiceChip>(oldBed).selected, isFalse);
   });
 }

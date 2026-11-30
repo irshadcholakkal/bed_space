@@ -23,11 +23,38 @@ class SlowSheets extends GoogleSheetsService {
   final saved = <String>[];
   var downloads = 0;
   List<BuildingModel> remoteBuildings = [];
+  List<RoomModel> remoteRooms = [];
+  final remoteTenants = <String, TenantModel>{};
+  final remotePayments = <String, PaymentModel>{};
+  final remoteBeds = <String, BedModel>{};
 
   @override
   Future<void> addBuilding(BuildingModel building) async {
     await gate.future;
     saved.add(building.buildingName);
+  }
+
+  @override
+  Future<void> addTenant(TenantModel tenant) async {
+    await gate.future;
+    remoteTenants[tenant.tenantId!] = tenant;
+  }
+
+  @override
+  Future<void> updateTenant(TenantModel tenant) => addTenant(tenant);
+
+  @override
+  Future<void> addPayment(PaymentModel payment) async {
+    await gate.future;
+    remotePayments[payment.paymentId!] = payment;
+  }
+
+  @override
+  Future<void> updateBedStatus(String bedId, BedStatus status) async {
+    await gate.future;
+    final bed = remoteBeds[bedId]!;
+    remoteBeds[bedId] = BedModel(
+        bedId: bedId, roomId: bed.roomId, bedType: bed.bedType, status: status);
   }
 
   Future<List<T>> _download<T>(List<T> value) async {
@@ -42,13 +69,25 @@ class SlowSheets extends GoogleSheetsService {
   }
 
   @override
-  Future<List<RoomModel>> getRooms() => _download([]);
+  Future<List<RoomModel>> getRooms() => _download(remoteRooms);
   @override
-  Future<List<TenantModel>> getTenants() => _download([]);
+  Future<List<TenantModel>> getTenants() async {
+    await gate.future;
+    return remoteTenants.values.toList();
+  }
+
   @override
-  Future<List<PaymentModel>> getPayments() => _download([]);
+  Future<List<PaymentModel>> getPayments() async {
+    await gate.future;
+    return remotePayments.values.toList();
+  }
+
   @override
-  Future<List<BedModel>> getBeds() => _download([]);
+  Future<List<BedModel>> getBeds() async {
+    await gate.future;
+    return remoteBeds.values.toList();
+  }
+
   @override
   Future<List<ExpenseModel>> getExpenses() => _download([]);
   @override
@@ -104,6 +143,82 @@ void main() {
     sheets.gate.complete();
     await repository.backgroundPush;
     expect(sheets.saved, ['Palm Residence']);
+    expect(await local.getMutationQueue(), isEmpty);
+  });
+
+  test('checkout saves the customer and payments for a later stay', () async {
+    final room = RoomModel.fromJson(
+        {'room_id': 'room', 'building_id': 'building', 'room_number': '101'});
+    final bed = BedModel(
+        bedId: 'bed',
+        roomId: 'room',
+        bedType: BedType.lower,
+        status: BedStatus.vacant);
+    sheets.remoteRooms = [room];
+    sheets.remoteBeds['bed'] = bed;
+    await local.saveRooms([room]);
+    await local.saveBeds([bed]);
+    open();
+
+    final firstStay = TenantModel(
+        tenantId: 'first-stay',
+        tenantName: 'Returning Customer',
+        phone: '0501234567',
+        buildingId: 'building',
+        roomId: 'room',
+        bedId: 'bed',
+        rentAmount: 750,
+        advanceAmount: 100,
+        joiningDate: DateTime(2025, 1, 1),
+        rentDueDay: 1,
+        active: true);
+    await repository.addTenant(firstStay);
+    await repository.addPayment(PaymentModel(
+        paymentId: 'first-rent',
+        tenantId: 'first-stay',
+        amount: 750,
+        paymentMonth: '2025-01',
+        paidDate: firstStay.joiningDate));
+    final departure = DateTime(2025, 1, 31);
+    await repository.checkoutTenant(tenant: firstStay, checkoutDate: departure);
+
+    final saved = (await repository.getTenants()).single;
+    expect(saved.tenantId, firstStay.tenantId);
+    expect(saved.active, isFalse);
+    expect(saved.checkoutDate, departure);
+    expect(saved.tenantName, firstStay.tenantName);
+    expect(saved.phone, firstStay.phone);
+    expect((await repository.getBeds()).single.status, BedStatus.vacant);
+
+    await repository.addTenant(TenantModel(
+        customerId: saved.customerKey,
+        tenantName: saved.tenantName,
+        phone: saved.phone,
+        buildingId: 'building',
+        roomId: 'room',
+        bedId: 'bed',
+        rentAmount: 850,
+        advanceAmount: 0,
+        joiningDate: DateTime(2025, 3, 1),
+        rentDueDay: 1,
+        active: true));
+
+    sheets.gate.complete();
+    await repository.triggerSync();
+    final stays = await repository.getTenants();
+    expect(stays, hasLength(2));
+    final returned = stays.singleWhere((tenant) => tenant.active);
+    final previous = stays.singleWhere((tenant) => !tenant.active);
+    expect(returned.tenantId, isNot(previous.tenantId));
+    expect(returned.customerId, previous.customerId);
+    expect(returned.tenantName, previous.tenantName);
+    expect(returned.phone, previous.phone);
+    expect(returned.checkoutDate, isNull);
+    expect(previous.toJson(), saved.toJson());
+    final payment = (await repository.getPayments()).single;
+    expect(payment.tenantId, previous.tenantId);
+    expect(payment.amount, 750);
+    expect((await repository.getBeds()).single.status, BedStatus.occupied);
     expect(await local.getMutationQueue(), isEmpty);
   });
 

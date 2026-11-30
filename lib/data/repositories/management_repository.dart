@@ -387,9 +387,11 @@ class ManagementRepository {
   }
 
   Future<void> addTenant(TenantModel tenant) async {
-    final tenantWithId = tenant.tenantId == null || tenant.tenantId!.isEmpty
-        ? tenant.copyWith(tenantId: const Uuid().v4())
-        : tenant;
+    final stayId = tenant.tenantId?.isNotEmpty == true
+        ? tenant.tenantId!
+        : const Uuid().v4();
+    final tenantWithId = tenant.copyWith(
+        tenantId: stayId, customerId: tenant.customerId ?? stayId);
 
     await _enqueue('ADD_TENANT', tenantWithId);
     notifyDataChanged();

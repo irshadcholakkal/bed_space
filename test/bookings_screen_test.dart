@@ -94,16 +94,22 @@ void main() {
                       bedType: BedType.lower,
                       status: occupied ? BedStatus.occupied : BedStatus.vacant)
                 ],
-                tenants: occupied
-                    ? [
-                        TenantModel.fromJson({
-                          ...fixtures.tenants.first.toJson(),
-                          'bed_id': 'bed',
-                          'checkout_date': BookingModel.day(DateTime.now())
-                              .toIso8601String(),
-                        })
-                      ]
-                    : []));
+                tenants: [
+                  if (occupied)
+                    TenantModel.fromJson({
+                      ...fixtures.tenants.first.toJson(),
+                      'bed_id': 'bed',
+                      'checkout_date':
+                          BookingModel.day(DateTime.now()).toIso8601String(),
+                    })
+                  else
+                    fixtures.tenants.first.copyWith(
+                      tenantName: 'Future Tenant',
+                      phone: '0501234567',
+                      bedId: 'bed',
+                      active: false,
+                    ),
+                ]));
         addTearDown(bloc.close);
         await tester.pumpWidget(Provider<ManagementRepository>.value(
             value: repository,
@@ -126,11 +132,21 @@ void main() {
         await tester.pumpAndSettle();
         if (occupied) {
           expect(find.textContaining('They stay checked in'), findsOneWidget);
+        } else {
+          final savedCustomer = find.text('Use saved customer');
+          await tester.ensureVisible(savedCustomer);
+          await tester.tap(savedCustomer);
+          await tester.pumpAndSettle();
+          expect(find.text('0501234567 · Inactive'), findsOneWidget);
+          await tester.tap(find.text('Future Tenant'));
+          await tester.pumpAndSettle();
         }
         final rentMonth = DateFormat('MMMM').format(DateTime.now());
         for (final pair in [
-          ('Full name', 'Future Tenant'),
-          ('Phone (WhatsApp)', '0501234567'),
+          if (occupied) ...[
+            ('Full name', 'Future Tenant'),
+            ('Phone (WhatsApp)', '0501234567'),
+          ],
           ('Monthly rent', '1000'),
           ('Deposit (advance)', '200'),
           ('$rentMonth rent', '500'),
@@ -143,6 +159,11 @@ void main() {
         await tester.tap(find.text('Reserve bed'));
         await tester.pumpAndSettle();
         expect(repository.saved?.tenantName, 'Future Tenant');
+        expect(repository.saved?.phone, '0501234567');
+        if (!occupied) {
+          expect(
+              repository.saved?.customerId, fixtures.tenants.first.customerKey);
+        }
         expect(repository.saved?.advanceAmount, 200);
         expect(repository.saved?.rentPaid, 500);
         expect(repository.saved?.bedId, 'bed');

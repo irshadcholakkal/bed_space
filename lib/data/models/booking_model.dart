@@ -5,6 +5,7 @@ enum BookingStatus { reserved, checkedIn, cancelled }
 
 class BookingModel {
   final String bookingId;
+  final String? customerId;
   final String tenantName;
   final String phone;
   final String buildingId;
@@ -21,6 +22,7 @@ class BookingModel {
 
   const BookingModel({
     required this.bookingId,
+    this.customerId,
     required this.tenantName,
     required this.phone,
     required this.buildingId,
@@ -44,6 +46,7 @@ class BookingModel {
 
   TenantModel toTenant() => TenantModel(
       tenantId: bookingId,
+      customerId: customerId,
       tenantName: tenantName,
       phone: phone,
       buildingId: buildingId,
@@ -93,6 +96,7 @@ class BookingModel {
 
   Map<String, dynamic> toJson() => {
         'booking_id': bookingId,
+        'customer_id': customerId ?? '',
         'tenant_name': tenantName,
         'phone': phone,
         'building_id': buildingId,
@@ -110,6 +114,7 @@ class BookingModel {
 
   factory BookingModel.fromJson(Map<String, dynamic> json) => BookingModel(
         bookingId: json['booking_id']?.toString() ?? '',
+        customerId: TenantModel.parseCustomerId(json['customer_id']),
         tenantName: json['tenant_name']?.toString() ?? '',
         phone: json['phone']?.toString() ?? '',
         buildingId: json['building_id']?.toString() ?? '',

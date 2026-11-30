@@ -41,7 +41,7 @@ class LocalDatabaseService {
     final path = kIsWeb ? name : join(await getDatabasesPath(), name);
     return await openDatabase(
       path,
-      version: 15,
+      version: 16,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -75,6 +75,12 @@ class LocalDatabaseService {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion >= 2 && oldVersion < 16) {
+      await _addColumn(db, 'tenants', 'customer_id', 'TEXT');
+      await _addColumn(
+          db, 'tenants', 'room_history', "TEXT NOT NULL DEFAULT '[]'");
+      await _addColumn(db, 'bookings', 'customer_id', 'TEXT');
+    }
     if (oldVersion >= 2 && oldVersion < 15) {
       await _addColumn(
           db, 'tenants', 'monthly_extras', "TEXT NOT NULL DEFAULT '[]'");
@@ -209,7 +215,9 @@ class LocalDatabaseService {
         active TEXT,
         checkout_date TEXT,
         monthly_discount REAL NOT NULL DEFAULT 0,
-        monthly_extras TEXT NOT NULL DEFAULT '[]'
+        monthly_extras TEXT NOT NULL DEFAULT '[]',
+        customer_id TEXT,
+        room_history TEXT NOT NULL DEFAULT '[]'
       )
     ''');
 
@@ -349,7 +357,8 @@ class LocalDatabaseService {
       booking_id TEXT PRIMARY KEY, tenant_name TEXT, phone TEXT,
       building_id TEXT, room_id TEXT, bed_id TEXT, move_in_date TEXT,
       rent_amount REAL, advance_amount REAL, rent_paid REAL,
-      payment_date TEXT, rent_due_day INTEGER, status TEXT, refund_amount REAL
+      payment_date TEXT, rent_due_day INTEGER, status TEXT, refund_amount REAL,
+      customer_id TEXT
     )
   ''');
 
@@ -414,10 +423,13 @@ class LocalDatabaseService {
         throw StateError(
             'Schedule the current tenant’s checkout before the move-in date.');
       }
-      await txn.insert('bookings', booking.toJson());
+      final payload = booking.toJson();
+      payload['customer_id'] =
+          TenantModel.parseCustomerId(booking.customerId) ?? booking.bookingId;
+      await txn.insert('bookings', payload);
       final payment = booking.rentPayment;
       if (payment != null) await txn.insert('payments', payment.toJson());
-      await _queueBooking(txn, 'ADD_BOOKING', booking.toJson());
+      await _queueBooking(txn, 'ADD_BOOKING', payload);
       revision++;
     });
   }
@@ -456,12 +468,19 @@ class LocalDatabaseService {
             'Confirm the previous tenant’s checkout before checking in.');
       }
       final updated = booking.withStatus(BookingStatus.checkedIn);
-      await txn.insert('tenants', booking.toTenant().toJson());
+      final tenant = booking.toTenant();
+      final checkedIn = tenant.copyWith(roomHistory: [
+        await _tenantLocation(txn, tenant, tenant.joiningDate),
+      ]);
+      await txn.insert('tenants', checkedIn.toJson());
       await txn.update('bookings', updated.toJson(),
           where: 'booking_id = ?', whereArgs: [id]);
       await txn.update('beds', {'status': 'OCCUPIED'},
           where: 'bed_id = ?', whereArgs: [booking.bedId]);
-      await _queueBooking(txn, 'CHECK_IN_BOOKING', updated.toJson());
+      await _queueBooking(txn, 'CHECK_IN_BOOKING', {
+        'booking': updated.toJson(),
+        'tenant': checkedIn.toJson(),
+      });
       revision++;
     });
   }
@@ -554,6 +573,93 @@ class LocalDatabaseService {
     });
   }
 
+  Future<TenantLocation> _tenantLocation(
+      Transaction txn, TenantModel tenant, DateTime startedOn,
+      {bool datesEstimated = false}) async {
+    final rooms = (await txn.query('rooms')).map(RoomModel.fromJson).toList();
+    final room =
+        rooms.where((room) => room.roomId == tenant.roomId).firstOrNull;
+    final beds = (await txn.query('beds',
+            where: 'room_id = ?', whereArgs: [tenant.roomId], orderBy: 'rowid'))
+        .map(BedModel.fromJson)
+        .toList();
+    final bed = beds.where((bed) => bed.bedId == tenant.bedId).firstOrNull;
+    final building = (await txn.query('buildings',
+            columns: ['building_name'],
+            where: 'building_id = ?',
+            whereArgs: [tenant.buildingId],
+            limit: 1))
+        .firstOrNull;
+    String? bedName;
+    if (room?.isWholeUnit == true) {
+      bedName = room!.roomType.label;
+    } else if (bed != null) {
+      final sameType = beds.where((value) => value.bedType == bed.bedType);
+      final number = sameType.takeWhile((value) => value != bed).length + 1;
+      final type = bed.bedType == BedType.lower ? 'Lower' : 'Upper';
+      bedName = '$type bed $number';
+    }
+    return TenantLocation(
+      buildingId: tenant.buildingId,
+      roomId: tenant.roomId,
+      bedId: tenant.bedId,
+      buildingName: building?['building_name'] as String?,
+      roomName: room?.displayName(rooms),
+      bedName: bedName,
+      startedOn: BookingModel.day(startedOn),
+      datesEstimated: datesEstimated,
+    );
+  }
+
+  Future<void> _recordTenantLocation(
+    Transaction txn,
+    Map<String, dynamic> payload,
+    Map<String, Object?>? previous,
+    String type,
+    DateTime changedOn,
+  ) async {
+    final tenant = TenantModel.fromJson(payload);
+    if (previous == null) {
+      if (tenant.roomHistory.isEmpty) {
+        payload['room_history'] = TenantLocation.encode([
+          await _tenantLocation(txn, tenant, tenant.joiningDate,
+              datesEstimated: type != 'ADD_TENANT' || !tenant.active),
+        ]);
+      }
+      return;
+    }
+
+    final old = TenantModel.fromJson(previous);
+    if ('${payload['customer_id'] ?? ''}'.trim().isEmpty) {
+      payload['customer_id'] = previous['customer_id'] ?? '';
+    }
+    final history = [...old.roomHistory];
+    final moved = tenant.active &&
+        (tenant.buildingId != old.buildingId ||
+            tenant.roomId != old.roomId ||
+            tenant.bedId != old.bedId);
+    final checkedOut = old.active && !tenant.active;
+    if (moved || checkedOut) {
+      if (history.lastOrNull?.matches(old) != true) {
+        history.add(await _tenantLocation(
+            txn, old, history.lastOrNull?.startedOn ?? old.joiningDate,
+            datesEstimated: true));
+      }
+      if (moved) {
+        final lastAssignment = history.last.startedOn;
+        history.add(await _tenantLocation(txn, tenant,
+            changedOn.isBefore(lastAssignment) ? lastAssignment : changedOn));
+      }
+    }
+    if (tenant.isCheckedOut) {
+      // Checkout uses the assignment that was committed most recently.
+      payload['building_id'] = old.buildingId;
+      payload['room_id'] = old.roomId;
+      payload['bed_id'] = old.bedId;
+    }
+    payload['room_history'] = TenantLocation.encode(history);
+  }
+
   Future<void> commitMutation(Map<String, dynamic> mutation) async {
     final db = await database;
     final payload =
@@ -578,6 +684,7 @@ class LocalDatabaseService {
               where: 'tenant_id = ?',
               whereArgs: [payload['tenant_id'] ?? payload['id']])
           : <Map<String, Object?>>[];
+      final writesTenant = type == 'ADD_TENANT' || type == 'UPDATE_TENANT';
       if (type.endsWith('_TENANT') && payload['active'] == 'TRUE') {
         final reservations = (await txn.query('bookings',
                 where: 'bed_id = ? AND status = ? AND booking_id != ?',
@@ -637,11 +744,20 @@ class LocalDatabaseService {
           await txn
               .delete(table, where: '$key = ?', whereArgs: [payload['id']]);
         } else {
+          if (writesTenant) {
+            final changedOn =
+                DateTime.tryParse('${mutation['timestamp']}') ?? DateTime.now();
+            await _recordTenantLocation(
+                txn, payload, previous.firstOrNull, type, changedOn);
+          }
           await txn.insert(table, payload,
               conflictAlgorithm: ConflictAlgorithm.replace);
         }
       }
-      await txn.insert('mutation_queue', mutation);
+      await txn.insert('mutation_queue', {
+        ...mutation,
+        if (writesTenant) 'payload': jsonEncode(payload),
+      });
       if (type.endsWith('_TENANT')) {
         final affected = <String>{
           if (previous.isNotEmpty) previous.first['bed_id'] as String,
