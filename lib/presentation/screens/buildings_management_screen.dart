@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../blocs/management/management_bloc.dart';
 import '../../data/models/building_model.dart';
 import '../theme/app_theme.dart';
+import '../widgets/add_building_form.dart';
 import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
 
@@ -167,97 +168,8 @@ class BuildingsManagementScreen extends StatelessWidget {
     );
   }
 
-  static void showAddBuildingDialog(BuildContext context) {
-    final managementBloc = context.read<ManagementBloc>();
-    final nameController = TextEditingController();
-    final addressController = TextEditingController();
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => BlocProvider.value(
-        value: managementBloc,
-        child: Container(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(context).viewInsets.bottom,
-          ),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade300,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                const Text(
-                  'Add Building',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppTheme.textColor,
-                  ),
-                ),
-                const SizedBox(height: 24),
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Building Name',
-                    prefixIcon: Icon(CupertinoIcons.building_2_fill),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: addressController,
-                  decoration: const InputDecoration(
-                    labelText: 'Address',
-                    prefixIcon: Icon(CupertinoIcons.location),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                    'Room totals update automatically as you add or remove rooms.',
-                    style: TextStyle(color: AppTheme.secondaryTextColor)),
-                const SizedBox(height: 32),
-                ElevatedButton(
-                  onPressed: () {
-                    final building = BuildingModel(
-                      buildingName: nameController.text,
-                      address: addressController.text,
-                      totalRooms: 0,
-                    );
-                    managementBloc.add(AddBuilding(building));
-                    Navigator.pop(context);
-                  },
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: const Text('Add Building'),
-                ),
-                const SizedBox(height: 16),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  static void showAddBuildingDialog(BuildContext context) =>
+      showAddBuildingForm(context);
 
   void _showEditBuildingDialog(BuildContext context, BuildingModel building) {
     final managementBloc = context.read<ManagementBloc>();

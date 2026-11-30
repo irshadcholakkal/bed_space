@@ -28,12 +28,10 @@ void main() {
                         child: const Text('Add')))))));
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byType(DropdownButtonFormField<RoomType>));
-    await tester.tap(find.byType(DropdownButtonFormField<RoomType>));
+    await tester.ensureVisible(find.byKey(const ValueKey('choice-RoomType.studio')));
+    await tester.tap(find.byKey(const ValueKey('choice-RoomType.studio')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Studio').last);
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, 'Lower Beds'), findsNothing);
+    expect(find.text('Lower beds'), findsNothing);
     await tester.enterText(
         find.widgetWithText(TextField, 'Subroom Number / Name'), 'Garden');
     await tester
@@ -41,8 +39,8 @@ void main() {
     await tester.enterText(
         find.widgetWithText(TextField, 'Monthly unit rent'), '2200');
     await tester
-        .ensureVisible(find.widgetWithText(ElevatedButton, 'Add Subroom'));
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Add Subroom'));
+        .ensureVisible(find.widgetWithText(FilledButton, 'Add Subroom'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add Subroom'));
     await tester.pumpAndSettle();
     expect(repository.addedRoom!.roomType, RoomType.studio);
     expect(repository.addedRoom!.totalCapacity, 1);

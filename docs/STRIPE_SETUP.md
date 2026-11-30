@@ -22,8 +22,8 @@ Rules worth knowing:
   charge happens when the Bedspace trial ends (Stripe needs at least 48 hours;
   otherwise the charge is immediate).
 - Access is extended only by a **paid invoice** (`invoice.paid`), to the end
-  of the period that invoice covers. A failed renewal (`past_due`) does not
-  extend access; Stripe retries and the app asks the owner to update the card.
+  of the period that invoice covers.
+- A failed renewal (`past_due`) starts a **7-day grace period** (`grace_until`, migration `202611300003_payment_grace.sql`): the workspace stays open with a red "Payment failed" banner and an **Update card** button. A paid invoice ends it; after 7 days unpaid the workspace pauses until the card is fixed. Data in Google Sheets is untouched.
 - Cancelling keeps access until the paid period ends.
 - A fully refunded invoice pauses the account for review, as with Paymob.
 - An owner with a live subscription cannot start a second checkout; they are
@@ -58,7 +58,7 @@ and cancellation at period end).
 
 ## Deploy
 
-1. Apply `supabase/migrations/202611300002_stripe_billing.sql`.
+1. Apply `supabase/migrations/202611300002_stripe_billing.sql`, then `202611300003_payment_grace.sql`.
 2. Set Edge Function secrets:
 
    ```sh

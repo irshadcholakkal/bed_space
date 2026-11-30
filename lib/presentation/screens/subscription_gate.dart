@@ -6,6 +6,7 @@ import '../../data/services/saas_service.dart';
 import 'billing_screen.dart';
 import '../widgets/membership_banner.dart';
 import '../widgets/page_status.dart';
+import '../widgets/payment_grace_banner.dart';
 
 class SubscriptionGate extends StatefulWidget {
   final Widget child;
@@ -161,10 +162,15 @@ class _SubscriptionGateState extends State<SubscriptionGate>
     if (_access?.allowed != true) {
       return BillingScreen(access: _access, onRefresh: _refresh);
     }
+    final access = _access!;
     return Column(children: [
-      if (_showNotice)
+      // A failed renewal: stays visible until fixed or the grace period ends.
+      if (access.inGrace && access.graceUntil != null)
+        PaymentGraceBanner(
+            graceUntil: access.graceUntil!, now: access.serverNow)
+      else if (_showNotice)
         MembershipBanner(
-          isTrial: _access!.paidUntil == null,
+          isTrial: access.paidUntil == null,
           onPressed: () => context.push('/billing'),
         ),
       Expanded(child: widget.child),

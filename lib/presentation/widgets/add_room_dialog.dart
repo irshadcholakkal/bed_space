@@ -5,409 +5,327 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../data/models/building_model.dart';
 import '../../data/models/room_model.dart';
 import '../blocs/management/management_bloc.dart';
-import '../theme/app_theme.dart';
 import 'error_info.dart';
+import 'form_sheet.dart';
 import 'room_media_picker.dart';
 
 /// Add a flat, a room, or a space inside [parentRoom] (a flat or main room).
 void showAddRoomDialog(BuildContext context,
-    {RoomModel? parentRoom, RoomType? initialType}) async {
-  final managementBloc = context.read<ManagementBloc>();
-  managementBloc.add(const LoadBuildings());
+    {RoomModel? parentRoom, RoomType? initialType}) {
+  final bloc = context.read<ManagementBloc>();
+  bloc.add(const LoadBuildings());
+  showFormSheet<void>(
+      context,
+      (_) => BlocProvider.value(
+          value: bloc,
+          child:
+              AddRoomForm(parentRoom: parentRoom, initialType: initialType)));
+}
 
-  if (!context.mounted) return;
+const _types = <ChoiceOption<RoomType>>[
+  ChoiceOption(RoomType.bedspace, CupertinoIcons.bed_double, 'Bedspace',
+      'Shared room, rented per bed'),
+  ChoiceOption(RoomType.partition, CupertinoIcons.square_split_2x1, 'Partition',
+      'One partitioned space'),
+  ChoiceOption(
+      RoomType.studio, CupertinoIcons.house, 'Studio', 'Self-contained unit'),
+  ChoiceOption(RoomType.wholeRoom, Icons.meeting_room_outlined, 'Whole room',
+      'Rented as one room'),
+  ChoiceOption(RoomType.flat, CupertinoIcons.building_2_fill, 'Flat',
+      'Holds rooms and spaces'),
+];
 
-  final roomNumberController = TextEditingController();
-  final capacityController = TextEditingController(text: '2');
-  final lowerBedsController = TextEditingController(text: '1');
-  final upperBedsController = TextEditingController(text: '1');
-  final lowerRentController = TextEditingController(text: '650');
-  final upperRentController = TextEditingController(text: '600');
+/// The add-room form. Public for tests.
+class AddRoomForm extends StatefulWidget {
+  final RoomModel? parentRoom;
+  final RoomType? initialType;
+  const AddRoomForm({super.key, this.parentRoom, this.initialType});
 
-  String? selectedBuildingId = parentRoom?.buildingId;
-  String? selectedParentId = parentRoom?.roomId;
-  var selectedRoomType =
-      parentRoom == null ? initialType ?? RoomType.bedspace : RoomType.bedspace;
-  String? validationError;
-  var saving = false;
-  final mediaPicker = GlobalKey<RoomMediaPickerState>();
-  final roomId = const Uuid().v4();
+  @override
+  State<AddRoomForm> createState() => _AddRoomFormState();
+}
 
-  showModalBottomSheet(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (context) => BlocProvider.value(
-      value: managementBloc,
-      child: BlocBuilder<ManagementBloc, ManagementState>(
-        builder: (context, state) {
-          List<BuildingModel> buildings = [];
-          List<RoomModel> rooms = [];
-          if (state is ManagementLoaded) {
-            buildings = state.buildings;
-            rooms = state.rooms;
-          }
+class _AddRoomFormState extends State<AddRoomForm> {
+  final _name = TextEditingController();
+  final _lowerRent = TextEditingController(text: '650');
+  final _upperRent = TextEditingController(text: '600');
+  final _unitRent = TextEditingController();
+  final _media = GlobalKey<RoomMediaPickerState>();
+  final _roomId = const Uuid().v4();
+  late String? _buildingId = widget.parentRoom?.buildingId;
+  late String? _parentId = widget.parentRoom?.roomId;
+  late RoomType _type = widget.parentRoom == null
+      ? widget.initialType ?? RoomType.bedspace
+      : RoomType.bedspace;
+  int _lower = 1;
+  int _upper = 1;
+  bool _saving = false;
+  String? _error;
 
-          return StatefulBuilder(builder: (context, setState) {
-            final isFlat = selectedRoomType == RoomType.flat;
-            final parent = rooms
-                .where((room) => room.roomId == selectedParentId)
-                .firstOrNull;
-            // Inside a flat it is a room; inside a room it is a subroom.
-            final isSubroom = parent != null && !parent.isFlat;
-            final noun = isFlat ? 'Flat' : (isSubroom ? 'Subroom' : 'Room');
-            return PopScope(
-                canPop: !saving,
-                child: Container(
-                  padding: EdgeInsets.only(
-                    bottom: MediaQuery.of(context).viewInsets.bottom,
-                  ),
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius:
-                        BorderRadius.vertical(top: Radius.circular(20)),
-                  ),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Center(
-                          child: Container(
-                            width: 40,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: Colors.grey.shade300,
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        Text(
-                          parent?.isFlat == true
-                              ? 'Add to ${parent!.displayName(rooms)}'
-                              : 'Add $noun',
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.textColor,
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        DropdownButtonFormField<String>(
-                          icon: const Icon(CupertinoIcons.chevron_down),
-                          initialValue: selectedBuildingId,
-                          decoration: const InputDecoration(
-                            labelText: 'Building',
-                            prefixIcon: Icon(CupertinoIcons.building_2_fill),
-                          ),
-                          items: buildings
-                              .map(
-                                (b) => DropdownMenuItem(
-                                  value: b.buildingId,
-                                  child: Text(b.buildingName),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: saving
-                              ? null
-                              : (value) => setState(() {
-                                    selectedBuildingId = value;
-                                    selectedParentId = null;
-                                  }),
-                        ),
-                        if (!isFlat) ...[
-                          const SizedBox(height: 16),
-                          DropdownButtonFormField<String>(
-                            itemHeight: null,
-                            isDense: false,
-                            icon: const Icon(CupertinoIcons.chevron_down),
-                            key: ValueKey(
-                                '$selectedBuildingId/$selectedParentId'),
-                            initialValue: selectedParentId ?? '',
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Inside flat or room (optional)',
-                              helperText:
-                                  'Choose the flat this space belongs to, or leave it directly in the building.',
-                              helperMaxLines: 2,
-                              prefixIcon: Icon(CupertinoIcons.arrow_branch),
-                            ),
-                            items: [
-                              const DropdownMenuItem(
-                                  value: '',
-                                  child: Text('Directly in the building')),
-                              ...rooms
-                                  .where((room) =>
-                                      !room.isSubroom &&
-                                      room.buildingId == selectedBuildingId &&
-                                      room.roomId != null)
-                                  .map((room) => DropdownMenuItem(
-                                      value: room.roomId,
-                                      child: Text(room.displayName(rooms)))),
-                            ],
-                            onChanged: selectedBuildingId == null || saving
-                                ? null
-                                : (value) => setState(() {
-                                      selectedParentId =
-                                          value == '' ? null : value;
-                                    }),
-                          ),
-                        ],
-                        const SizedBox(height: 16),
-                        DropdownButtonFormField<RoomType>(
-                          key: ValueKey('type/${selectedParentId == null}'),
-                          initialValue: selectedRoomType,
-                          isExpanded: true,
-                          decoration:
-                              const InputDecoration(labelText: 'Rental type'),
-                          items: [
-                            // A flat sits directly in a building.
-                            for (final type in RoomType.values.where((type) =>
-                                type != RoomType.flat ||
-                                selectedParentId == null))
-                              DropdownMenuItem(
-                                  value: type, child: Text(type.label))
-                          ],
-                          onChanged: saving
-                              ? null
-                              : (value) => setState(() {
-                                    selectedRoomType = value!;
-                                    capacityController.text =
-                                        value == RoomType.bedspace ? '2' : '1';
-                                    lowerBedsController.text = '1';
-                                    upperBedsController.text =
-                                        value == RoomType.bedspace ? '1' : '0';
-                                    upperRentController.text =
-                                        value == RoomType.bedspace
-                                            ? '600'
-                                            : '0';
-                                  }),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          enabled: !saving,
-                          controller: roomNumberController,
-                          decoration: InputDecoration(
-                            labelText: '$noun Number / Name',
-                            prefixIcon:
-                                const Icon(CupertinoIcons.rectangle_split_3x1),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        if (isFlat)
-                          const Padding(
-                              padding: EdgeInsets.only(bottom: 12),
-                              child: Text(
-                                  'After saving, add rooms, partitions, studios or bedspaces inside this flat from its menu.'))
-                        else if (selectedRoomType == RoomType.bedspace) ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  enabled: !saving,
-                                  controller: capacityController,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Capacity',
-                                    prefixIcon: Icon(CupertinoIcons.person_2),
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  enabled: !saving,
-                                  controller: lowerBedsController,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Lower Beds',
-                                    prefixIcon: Icon(CupertinoIcons.bed_double),
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: TextField(
-                                  enabled: !saving,
-                                  controller: upperBedsController,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Upper Beds',
-                                    prefixIcon: Icon(CupertinoIcons.bed_double),
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                        ] else
-                          const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 12),
-                              child: Text('Rented as one complete unit.')),
-                        if (!isFlat)
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  enabled: !saving,
-                                  controller: lowerRentController,
-                                  decoration: InputDecoration(
-                                    labelText:
-                                        selectedRoomType == RoomType.bedspace
-                                            ? 'Lower Rent'
-                                            : 'Monthly unit rent',
-                                    prefixIcon: Icon(
-                                        CupertinoIcons.money_dollar_circle),
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              if (selectedRoomType == RoomType.bedspace)
-                                Expanded(
-                                  child: TextField(
-                                    enabled: !saving,
-                                    controller: upperRentController,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Upper Rent',
-                                      prefixIcon: Icon(
-                                          CupertinoIcons.money_dollar_circle),
-                                    ),
-                                    keyboardType: TextInputType.number,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        const SizedBox(height: 24),
-                        RoomMediaPicker(key: mediaPicker, enabled: !saving),
-                        const SizedBox(height: 32),
-                        if (validationError != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Text(validationError!,
-                                style: const TextStyle(
-                                    color: AppTheme.errorColor)),
-                          ),
-                        ElevatedButton(
-                          onPressed: selectedBuildingId == null || saving
-                              ? null
-                              : () async {
-                                  final lower = isFlat
-                                      ? 0
-                                      : int.tryParse(lowerBedsController.text);
-                                  final upper = isFlat
-                                      ? 0
-                                      : int.tryParse(upperBedsController.text);
-                                  final capacity = isFlat
-                                      ? 0
-                                      : int.tryParse(capacityController.text);
-                                  final lowerRent = isFlat
-                                      ? 0.0
-                                      : double.tryParse(
-                                          lowerRentController.text);
-                                  final upperRent = isFlat
-                                      ? 0.0
-                                      : double.tryParse(
-                                          upperRentController.text);
-                                  if (roomNumberController.text
-                                          .trim()
-                                          .isEmpty ||
-                                      lower == null ||
-                                      upper == null ||
-                                      lower < 0 ||
-                                      upper < 0 ||
-                                      capacity != lower + upper ||
-                                      lowerRent == null ||
-                                      upperRent == null ||
-                                      !lowerRent.isFinite ||
-                                      !upperRent.isFinite ||
-                                      lowerRent < 0 ||
-                                      upperRent < 0) {
-                                    setState(() => validationError =
-                                        'Enter a name, non-negative beds and rents. Capacity must equal lower + upper beds. Use 0 beds for a room that only contains subrooms.');
-                                    return;
-                                  }
-                                  final room = RoomModel(
-                                    roomType: selectedRoomType,
-                                    roomId: roomId,
-                                    buildingId: selectedBuildingId!,
-                                    parentRoomId:
-                                        isFlat ? null : selectedParentId,
-                                    roomNumber:
-                                        roomNumberController.text.trim(),
-                                    totalCapacity: capacity!,
-                                    lowerBedsCount: lower,
-                                    upperBedsCount: upper,
-                                    lowerBedRent: lowerRent,
-                                    upperBedRent: upperRent,
-                                    utilityCostMonthly: 0,
-                                  );
-                                  try {
-                                    room.validateHierarchy(rooms);
-                                  } on ArgumentError catch (error) {
-                                    setState(() => validationError =
-                                        error.message.toString());
-                                    return;
-                                  }
-                                  setState(() {
-                                    saving = true;
-                                    validationError = null;
-                                  });
-                                  try {
-                                    final media = await mediaPicker
-                                        .currentState!
-                                        .uploadSelected();
-                                    if (!context.mounted) return;
-                                    final completion = Completer<RoomModel>();
-                                    managementBloc.add(AddRoom(
-                                        RoomModel.fromJson({
-                                          ...room.toJson(),
-                                          'media_json': media
-                                              .map((value) => value.toJson())
-                                              .toList(),
-                                        }),
-                                        completion: completion));
-                                    await completion.future;
-                                    if (context.mounted) {
-                                      Navigator.pop(context);
-                                    }
-                                  } catch (error) {
-                                    if (context.mounted) {
-                                      setState(() {
-                                        saving = false;
-                                        validationError =
-                                            friendlyMessage(error);
-                                      });
-                                    }
-                                  }
-                                },
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          child: Text(saving
-                              ? 'Saving ${noun.toLowerCase()}...'
-                              : 'Add $noun'),
-                        ),
-                        const SizedBox(height: 16),
-                      ],
-                    ),
-                  ),
-                ));
-          });
-        },
-      ),
-    ),
-  );
+  @override
+  void dispose() {
+    for (final controller in [_name, _lowerRent, _upperRent, _unitRent]) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  bool get _isFlat => _type == RoomType.flat;
+  bool get _isUnit => _type != RoomType.bedspace && !_isFlat;
+
+  void _setType(RoomType type) => setState(() {
+        _type = type;
+        _error = null;
+        if (type == RoomType.flat) _parentId = null;
+      });
+
+  String _noun(RoomModel? parent) => _isFlat
+      ? 'Flat'
+      : (parent != null && !parent.isFlat ? 'Subroom' : 'Room');
+
+  String get _summary {
+    if (_isFlat) return 'After saving, add rooms and spaces inside this flat.';
+    if (_isUnit) {
+      final rent = parseMoney(_unitRent.text);
+      return '1 ${_type.label.toLowerCase()}'
+          '${rent == null ? '' : ' · ${formatMoney(rent)} a month'}';
+    }
+    final beds = _lower + _upper;
+    if (beds == 0) {
+      return 'No beds. Use this for a room that only holds subrooms.';
+    }
+    final lower = parseMoney(_lowerRent.text) ?? 0;
+    final upper = parseMoney(_upperRent.text) ?? 0;
+    return '$beds ${beds == 1 ? 'bed' : 'beds'} · up to '
+        '${formatMoney(lower * _lower + upper * _upper)} a month when full';
+  }
+
+  Future<void> _save(List<RoomModel> rooms) async {
+    if (_buildingId == null) {
+      setState(() => _error = 'Choose a building.');
+      return;
+    }
+    if (_name.text.trim().isEmpty) {
+      setState(() => _error = 'Enter a name or number.');
+      return;
+    }
+    final lower = _isFlat ? 0 : (_isUnit ? 1 : _lower);
+    final upper = _isFlat || _isUnit ? 0 : _upper;
+    final lowerRent = _isFlat
+        ? 0.0
+        : parseMoney(_isUnit ? _unitRent.text : _lowerRent.text) ??
+            (lower == 0 ? 0.0 : null);
+    final upperRent = _isFlat || _isUnit
+        ? 0.0
+        : parseMoney(_upperRent.text) ?? (upper == 0 ? 0.0 : null);
+    if (lowerRent == null || upperRent == null) {
+      setState(() => _error = _isUnit
+          ? 'Enter the monthly rent.'
+          : 'Enter the rent for each bed type.');
+      return;
+    }
+    final room = RoomModel(
+      roomType: _type,
+      roomId: _roomId,
+      buildingId: _buildingId!,
+      parentRoomId: _isFlat ? null : _parentId,
+      roomNumber: _name.text.trim(),
+      totalCapacity: lower + upper,
+      lowerBedsCount: lower,
+      upperBedsCount: upper,
+      lowerBedRent: lowerRent,
+      upperBedRent: upperRent,
+      utilityCostMonthly: 0,
+    );
+    try {
+      room.validateHierarchy(rooms);
+    } on ArgumentError catch (error) {
+      setState(() => _error = '${error.message}');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final media = await _media.currentState?.uploadSelected() ?? const [];
+      if (!mounted) return;
+      final completion = Completer<RoomModel>();
+      context.read<ManagementBloc>().add(AddRoom(
+          RoomModel.fromJson({
+            ...room.toJson(),
+            'media_json': media.map((value) => value.toJson()).toList(),
+          }),
+          completion: completion));
+      await completion.future;
+      if (mounted) Navigator.pop(context);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = friendlyMessage(error);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<ManagementBloc, ManagementState>(builder: (context, state) {
+        final buildings =
+            state is ManagementLoaded ? state.buildings : const [];
+        final rooms = state is ManagementLoaded ? state.rooms : <RoomModel>[];
+        // With a single building there is nothing to choose.
+        if (_buildingId == null && buildings.length == 1) {
+          _buildingId = buildings.first.buildingId;
+        }
+        final parent =
+            rooms.where((room) => room.roomId == _parentId).firstOrNull;
+        final noun = _noun(parent);
+        final parents = rooms
+            .where((room) =>
+                !room.isSubroom &&
+                room.buildingId == _buildingId &&
+                room.roomId != null)
+            .toList();
+
+        return FormSheet(
+          title: parent?.isFlat == true
+              ? 'Add to ${parent!.displayName(rooms)}'
+              : 'Add $noun',
+          subtitle: _isFlat
+              ? 'A flat groups the rooms and spaces inside it.'
+              : 'Set up a space you rent out.',
+          summary: _summary,
+          error: _error,
+          busy: _saving,
+          busyLabel: 'Saving ${noun.toLowerCase()}…',
+          actionLabel: 'Add $noun',
+          onAction: () => _save(rooms),
+          children: [
+            FormSection(title: 'Location', children: [
+              DropdownButtonFormField<String>(
+                key: ValueKey('building/$_buildingId'),
+                initialValue: _buildingId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                    labelText: 'Building',
+                    prefixIcon: Icon(CupertinoIcons.building_2_fill)),
+                hint: buildings.isEmpty
+                    ? const Text('Add a building first')
+                    : null,
+                items: [
+                  for (final building in buildings)
+                    DropdownMenuItem<String>(
+                        value: building.buildingId,
+                        child: Text(building.buildingName))
+                ],
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() {
+                          _buildingId = value;
+                          _parentId = null;
+                        }),
+              ),
+              if (!_isFlat)
+                DropdownButtonFormField<String>(
+                  key: ValueKey('parent/$_buildingId/$_parentId'),
+                  initialValue: _parentId ?? '',
+                  isExpanded: true,
+                  itemHeight: null,
+                  decoration: const InputDecoration(
+                      labelText: 'Inside flat or room (optional)',
+                      prefixIcon: Icon(CupertinoIcons.arrow_branch)),
+                  items: [
+                    const DropdownMenuItem(
+                        value: '', child: Text('Directly in the building')),
+                    for (final room in parents)
+                      DropdownMenuItem(
+                          value: room.roomId,
+                          child: Text(room.displayName(rooms))),
+                  ],
+                  onChanged: _buildingId == null || _saving
+                      ? null
+                      : (value) => setState(
+                          () => _parentId = value == '' ? null : value),
+                ),
+            ]),
+            FormSection(title: 'Type', children: [
+              ChoiceCards<RoomType>(
+                options: [
+                  for (final option in _types)
+                    // A flat sits directly in a building.
+                    if (option.value != RoomType.flat || _parentId == null)
+                      option
+                ],
+                selected: _type,
+                onChanged: _saving ? null : _setType,
+              ),
+            ]),
+            FormSection(title: 'Name', children: [
+              TextField(
+                controller: _name,
+                enabled: !_saving,
+                textCapitalization: TextCapitalization.words,
+                onChanged: (_) => setState(() => _error = null),
+                decoration: InputDecoration(
+                    labelText: '$noun Number / Name',
+                    hintText: _isFlat ? 'e.g. 101' : 'e.g. 1, A or Garden'),
+              ),
+            ]),
+            if (_type == RoomType.bedspace)
+              FormSection(
+                  title: 'Beds',
+                  hint: 'Capacity is the total of lower and upper beds.',
+                  children: [
+                    CountStepper(
+                        label: 'Lower beds',
+                        value: _lower,
+                        onChanged: _saving
+                            ? null
+                            : (value) => setState(() => _lower = value)),
+                    CountStepper(
+                        label: 'Upper beds',
+                        value: _upper,
+                        onChanged: _saving
+                            ? null
+                            : (value) => setState(() => _upper = value)),
+                  ]),
+            if (!_isFlat) ...[
+              FormSection(
+                  title: 'Monthly rent',
+                  hint: _isUnit ? 'Rented as one complete unit.' : null,
+                  children: [
+                    if (_isUnit)
+                      MoneyField(
+                          controller: _unitRent,
+                          label: 'Monthly unit rent',
+                          enabled: !_saving,
+                          onChanged: (_) => setState(() => _error = null))
+                    else
+                      Row(children: [
+                        Expanded(
+                            child: MoneyField(
+                                controller: _lowerRent,
+                                label: 'Lower bed rent',
+                                enabled: !_saving && _lower > 0,
+                                onChanged: (_) => setState(() {}))),
+                        const SizedBox(width: 12),
+                        Expanded(
+                            child: MoneyField(
+                                controller: _upperRent,
+                                label: 'Upper bed rent',
+                                enabled: !_saving && _upper > 0,
+                                onChanged: (_) => setState(() {}))),
+                      ]),
+                  ]),
+              FormSection(title: 'Photos and videos', children: [
+                RoomMediaPicker(key: _media, enabled: !_saving),
+              ]),
+            ],
+          ],
+        );
+      });
 }

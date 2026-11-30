@@ -10,6 +10,7 @@ import '../../data/services/pwa_install.dart';
 import '../../data/services/saas_service.dart';
 import '../blocs/auth/auth_bloc.dart';
 import '../theme/app_theme.dart';
+import '../widgets/membership_tile.dart';
 import '../widgets/pwa_install_tile.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/workspace_backup_tile.dart';
@@ -196,6 +197,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ]),
                   ),
                 ]),
+                if (saas) _section('Membership', const [MembershipTiles()]),
                 if (sheetId != null)
                   _section('Workspace', [
                     ListTile(

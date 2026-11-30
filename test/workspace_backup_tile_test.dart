@@ -84,6 +84,23 @@ void main() {
     expect(attempts, 2);
   });
 
+  test('a function that was never deployed is named', () {
+    for (final error in [
+      const FunctionException(status: 404, details: {
+        'code': 'NOT_FOUND',
+        'message': 'Requested function was not found'
+      }),
+      const FunctionException(
+          status: 0,
+          details:
+              '{"code":"NOT_FOUND","message":"Requested function was not found"}'),
+    ]) {
+      expect(backupErrorMessage(error), contains('not set up on the server'));
+    }
+    expect(backupErrorMessage(const FunctionException(status: 503)),
+        contains('error 503'));
+  });
+
   test('server messages are shown as written', () {
     expect(
         backupErrorMessage(const FunctionException(

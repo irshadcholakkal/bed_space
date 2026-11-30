@@ -107,8 +107,8 @@ void main() {
     expect(find.text('Lower Rent'), findsNothing);
     await tester.enterText(
         find.widgetWithText(TextField, 'Flat Number / Name'), '101');
-    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Add Flat'));
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Add Flat'));
+    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Add Flat'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add Flat'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     final added = repository.addedRoom!;

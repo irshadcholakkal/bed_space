@@ -9,6 +9,7 @@ import '../blocs/management/management_bloc.dart';
 import '../../data/models/payment_model.dart';
 import '../../data/models/expense_model.dart';
 import '../theme/app_theme.dart';
+import '../widgets/add_expense_form.dart';
 import '../widgets/sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
@@ -164,13 +165,14 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
         ),
       ),
       actions: [
-        IconButton(
-          icon: const Icon(CupertinoIcons.person_2, color: AppTheme.textColor),
-          onPressed: () {
-            context.push('/tenants');
-          },
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: FilledButton.tonalIcon(
+            onPressed: () => showAddExpenseForm(context),
+            icon: const Icon(CupertinoIcons.plus, size: 18),
+            label: const Text('Add expense'),
+          ),
         ),
-        const SizedBox(width: 16),
       ],
     );
   }

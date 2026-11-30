@@ -46,6 +46,13 @@ class AccountAccess {
   /// True once the owner has a Stripe customer, so the portal can open.
   final bool canManageBilling;
 
+  /// A renewal failed: the workspace stays open until this date while
+  /// Stripe retries the card.
+  final DateTime? graceUntil;
+
+  /// Open only because of the grace period; paid time has run out.
+  final bool inGrace;
+
   /// Subscribed and Stripe is still collecting payments.
   bool get subscribed => const [
         'active',
@@ -60,6 +67,10 @@ class AccountAccess {
         subscriptionStatus = json['subscription_status'] as String?,
         cancelAtPeriodEnd = json['cancel_at_period_end'] == true,
         canManageBilling = json['can_manage_billing'] == true,
+        graceUntil = json['grace_until'] == null
+            ? null
+            : DateTime.parse(json['grace_until'] as String),
+        inGrace = json['in_grace'] == true,
         allowed = json['allowed'] == true,
         suspended = json['suspended'] == true,
         serverNow = DateTime.parse(json['server_now'] as String),

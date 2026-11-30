@@ -31,7 +31,6 @@ Future<bool> _openInSameTab(Uri url) => launchUrl(url,
     mode: LaunchMode.externalApplication, webOnlyWindowName: '_self');
 
 /// Only Stripe's own hosted pages are opened.
-@visibleForTesting
 bool isStripePage(Uri url) =>
     url.scheme == 'https' &&
     (url.host == 'checkout.stripe.com' || url.host == 'billing.stripe.com');
@@ -155,8 +154,15 @@ class _BillingScreenState extends State<BillingScreen> {
       return switch (access.subscriptionStatus) {
         'trialing' => '$plan plan. Your free trial runs until $until; '
             'the first payment is taken then.',
-        'past_due' => 'Your last payment did not go through. Update your card '
-            'to keep your workspace open after $until.',
+        'past_due' ||
+        'unpaid' when access.allowed =>
+          'Your last payment did not go through. Your workspace stays open '
+              'until $until while we retry your card. Update your card to '
+              'keep access.',
+        'past_due' || 'unpaid' => 'Your payment did not go through and the '
+            '7-day grace period has ended, so your workspace is paused. '
+            'Update your card to reopen it. Your data is safe in your Google '
+            'account.',
         _ when access.cancelAtPeriodEnd =>
           '$plan plan, cancelled. Your workspace stays open until $until.',
         _ => '$plan plan. Renews automatically on $until.',
@@ -290,7 +296,8 @@ class _BillingScreenState extends State<BillingScreen> {
                                 : () => _go({'action': 'portal'}),
                             icon:
                                 const Icon(CupertinoIcons.creditcard, size: 18),
-                            label: Text(access?.subscriptionStatus == 'past_due'
+                            label: Text(const ['past_due', 'unpaid']
+                                    .contains(access?.subscriptionStatus)
                                 ? 'Update payment method'
                                 : 'Manage subscription and invoices')),
                         if (subscribed)

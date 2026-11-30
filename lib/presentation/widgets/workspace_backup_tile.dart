@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -53,15 +54,24 @@ class BackupStatus {
 /// Turns the function's failures into one readable sentence.
 String backupErrorMessage(Object error) {
   if (error is FunctionException) {
-    final details = error.details;
+    var details = error.details;
+    if (details is String) {
+      try {
+        details = jsonDecode(details);
+      } catch (_) {}
+    }
     if (details is Map && details['error'] is String) {
       return details['error'] as String;
     }
-    if (error.status == 404) {
+    // Supabase answers NOT_FOUND when the function was never deployed.
+    if (error.status == 404 ||
+        (details is Map && details['code'] == 'NOT_FOUND') ||
+        '$details'.contains('NOT_FOUND')) {
       return 'Automatic backups are not set up on the server yet. '
           'Deploy the workspace-backups function (see docs/SAAS_SETUP.md).';
     }
-    return 'The backup service is unavailable right now. Try again shortly.';
+    return 'The backup service is unavailable right now (error ${error.status}). '
+        'Try again shortly.';
   }
   if (error is FormatException) return error.message;
   return friendlyMessage(error);

@@ -104,9 +104,9 @@ void main() {
       expect(find.text('Tour.mp4'), findsOneWidget);
       expect(uploaded, isFalse);
       await tester
-          .ensureVisible(find.widgetWithText(ElevatedButton, 'Add Subroom'));
+          .ensureVisible(find.widgetWithText(FilledButton, 'Add Subroom'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Add Subroom'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Subroom'));
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)));
       await tester.pump();

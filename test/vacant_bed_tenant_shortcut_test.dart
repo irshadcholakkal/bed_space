@@ -117,7 +117,7 @@ void main() {
         expect(
             tester
                 .widget<ChoiceChip>(
-                    find.widgetWithText(ChoiceChip, 'Upper (د.إ600)'))
+                    find.widgetWithText(ChoiceChip, 'Upper bed 1 · AED 600'))
                 .selected,
             isTrue);
         expect(find.text('Bed Availability'), findsNothing);

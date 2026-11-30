@@ -1,0 +1,248 @@
+import 'package:bed_space/data/models/bed_model.dart';
+import 'package:bed_space/data/models/building_model.dart';
+import 'package:bed_space/data/models/room_model.dart';
+import 'package:bed_space/data/models/tenant_model.dart';
+import 'package:bed_space/data/repositories/management_repository.dart';
+import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
+import 'package:bed_space/presentation/widgets/add_building_form.dart';
+import 'package:bed_space/presentation/widgets/add_room_dialog.dart';
+import 'package:bed_space/presentation/widgets/add_tenant_form.dart';
+import 'package:bed_space/presentation/widgets/form_sheet.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'subrooms_test.dart' show RoomRepository, SeededManagementBloc, room;
+
+class _Repository extends Fake implements ManagementRepository {}
+
+/// Records events instead of running them.
+class _Bloc extends ManagementBloc {
+  final events = <ManagementEvent>[];
+  _Bloc(ManagementLoaded data) : super(repository: _Repository()) {
+    emit(data);
+  }
+  @override
+  void add(ManagementEvent event) => events.add(event);
+}
+
+final _building = BuildingModel(
+    buildingId: 'b1', buildingName: 'Marina', address: 'Dubai', totalRooms: 1);
+final _room = RoomModel(
+    roomId: 'r1',
+    buildingId: 'b1',
+    roomNumber: '101',
+    totalCapacity: 3,
+    lowerBedsCount: 2,
+    upperBedsCount: 1,
+    lowerBedRent: 700,
+    upperBedRent: 600,
+    utilityCostMonthly: 0);
+BedModel _bed(String id, BedType type, [BedStatus status = BedStatus.vacant]) =>
+    BedModel(bedId: id, roomId: 'r1', bedType: type, status: status);
+
+Future<void> pumpForm(WidgetTester tester, ManagementBloc bloc, Widget form,
+    {Size size = const Size(400, 900), double textScale = 1}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(BlocProvider<ManagementBloc>.value(
+      value: bloc,
+      child: MaterialApp(
+          builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(textScale)),
+              child: child!),
+          home: Scaffold(body: form))));
+  await tester.pump();
+}
+
+void main() {
+  group('add building', () {
+    testWidgets('needs a name and refuses a duplicate', (tester) async {
+      final bloc = _Bloc(ManagementLoaded(buildings: [_building]));
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, const AddBuildingForm());
+      await tester.tap(find.widgetWithText(FilledButton, 'Add building'));
+      await tester.pump();
+      expect(find.text('Enter the building name.'), findsOneWidget);
+
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Building Name'), ' marina ');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add building'));
+      await tester.pump();
+      expect(find.textContaining('already have a building'), findsOneWidget);
+
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Building Name'), 'Al Nahda');
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Address'), 'Sharjah');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add building'));
+      await tester.pump();
+      final added = bloc.events.whereType<AddBuilding>().single.building;
+      expect(added.buildingName, 'Al Nahda');
+      expect(added.address, 'Sharjah');
+    });
+  });
+
+  group('add room', () {
+    testWidgets('bed steppers set capacity and the summary', (tester) async {
+      final repository = RoomRepository([room('existing', '1')]);
+      final bloc = SeededManagementBloc(repository);
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, const AddRoomForm());
+      // One building: chosen automatically.
+      expect(find.text('Test Building'), findsOneWidget);
+      expect(find.text('2 beds · up to AED 1,250 a month when full'),
+          findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('fewer upper beds'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('more lower beds'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('more lower beds'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('fewer upper beds'));
+      await tester.pump();
+      expect(find.text('3 beds · up to AED 1,950 a month when full'),
+          findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Room'));
+      await tester.pump();
+      expect(find.text('Enter a name or number.'), findsOneWidget);
+
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Room Number / Name'), '7');
+      await tester.ensureVisible(find.widgetWithText(FilledButton, 'Add Room'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Room'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      final added = repository.addedRoom!;
+      expect(added.roomNumber, '7');
+      expect(added.lowerBedsCount, 3);
+      expect(added.upperBedsCount, 0);
+      expect(added.totalCapacity, 3);
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() => bloc.close());
+    });
+
+    testWidgets('a unit needs its rent', (tester) async {
+      final repository = RoomRepository([room('existing', '1')]);
+      final bloc = SeededManagementBloc(repository);
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, const AddRoomForm());
+      await tester.tap(find.byKey(const ValueKey('choice-RoomType.partition')));
+      await tester.pump();
+      expect(find.text('Lower beds'), findsNothing);
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Room Number / Name'), 'P1');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Room'));
+      await tester.pump();
+      expect(find.text('Enter the monthly rent.'), findsOneWidget);
+      expect(repository.addedRoom, isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() => bloc.close());
+    });
+
+    for (final (size, scale) in const [
+      (Size(320, 640), 1.0),
+      (Size(320, 640), 1.5),
+      (Size(1200, 900), 1.0),
+    ]) {
+      testWidgets('fits $size at $scale x text', (tester) async {
+        final repository = RoomRepository([room('existing', '1')]);
+        final bloc = SeededManagementBloc(repository);
+        addTearDown(bloc.close);
+        await pumpForm(tester, bloc, const AddRoomForm(),
+            size: size, textScale: scale);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.runAsync(() => bloc.close());
+      });
+    }
+  });
+
+  group('add tenant', () {
+    ManagementLoaded data() => ManagementLoaded(
+          buildings: [_building],
+          rooms: [_room],
+          beds: [
+            _bed('l1', BedType.lower),
+            _bed('l2', BedType.lower),
+            _bed('u1', BedType.upper),
+          ],
+          tenants: [
+            TenantModel.fromJson(
+                {'tenant_id': 't', 'bed_id': 'l1', 'active': 'TRUE'})
+          ],
+        );
+
+    testWidgets('lists each free bed with its price and fills the rent',
+        (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, const AddTenantForm());
+      await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Room 101 · 2 free').last);
+      await tester.pumpAndSettle();
+      // l1 has an active tenant, so it is not offered.
+      expect(find.byKey(const ValueKey('bed-l1')), findsNothing);
+      expect(find.text('Lower bed 2 · AED 700'), findsOneWidget);
+      await tester.tap(find.text('Upper bed 1 · AED 600'));
+      await tester.pump();
+      expect(
+          tester
+              .widget<TextField>(find.widgetWithText(TextField, 'Monthly Rent'))
+              .controller!
+              .text,
+          '600');
+      expect(find.textContaining('Upper bed 1 in Room 101'), findsOneWidget);
+    });
+
+    testWidgets('asks for a name, then saves the chosen bed', (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(
+          tester,
+          bloc,
+          const AddTenantForm(
+              buildingId: 'b1', roomId: 'r1', bedId: 'u1', rent: 600));
+      await tester.tap(find.widgetWithText(FilledButton, 'Add tenant'));
+      await tester.pump();
+      expect(find.text("Enter the tenant's name."), findsOneWidget);
+      expect(bloc.events.whereType<AddTenant>(), isEmpty);
+
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Tenant Name'), 'Ravi Kumar');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add tenant'));
+      await tester.pump();
+      final tenant = bloc.events.whereType<AddTenant>().single.tenant;
+      expect(tenant.tenantName, 'Ravi Kumar');
+      expect(tenant.bedId, 'u1');
+      expect(tenant.rentAmount, 600);
+      expect(tenant.advanceAmount, 0);
+    });
+
+    testWidgets('fits a small phone with large text', (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(
+          tester,
+          bloc,
+          const AddTenantForm(
+              buildingId: 'b1', roomId: 'r1', bedId: 'u1', rent: 600),
+          size: const Size(320, 640),
+          textScale: 1.5);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  test('money helpers', () {
+    expect(formatMoney(1250), 'AED 1,250');
+    expect(formatMoney(52.5), 'AED 52.50');
+    expect(parseMoney(''), isNull);
+    expect(parseMoney('-1'), isNull);
+    expect(parseMoney('600'), 600);
+  });
+}

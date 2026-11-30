@@ -106,9 +106,9 @@ void main() {
     await tester.enterText(
         find.widgetWithText(TextField, 'Subroom Number / Name'), 'B');
     await tester
-        .ensureVisible(find.widgetWithText(ElevatedButton, 'Add Subroom'));
+        .ensureVisible(find.widgetWithText(FilledButton, 'Add Subroom'));
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Add Subroom'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add Subroom'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(repository.addedRoom?.parentRoomId, 'parent');

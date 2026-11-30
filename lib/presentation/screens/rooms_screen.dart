@@ -23,7 +23,6 @@ enum _RoomFilter { all, available, unavailable, full, noBeds, rooms, subrooms }
 enum _BedKind { any, lower, upper, unit }
 
 /// Orders "Room 2" before "Room 10" by comparing digit runs as numbers.
-@visibleForTesting
 int naturalCompare(String a, String b) {
   final pattern = RegExp(r'(\d+)|(\D+)');
   final x = pattern.allMatches(a.toLowerCase()).map((m) => m[0]!).toList();
