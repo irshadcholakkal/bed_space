@@ -97,6 +97,9 @@ enum ReportSection {
 /// The headline figures shown on screen and in the Summary table.
 class ReportTotals {
   final double rentDue, collected, outstanding, expenses, refunds, received;
+
+  /// Part of [collected] that was extra payments (parking…), not rent.
+  final double extras;
   final int tenants, moveIns, checkOuts;
   const ReportTotals({
     required this.rentDue,
@@ -108,11 +111,12 @@ class ReportTotals {
     required this.tenants,
     required this.moveIns,
     required this.checkOuts,
+    this.extras = 0,
   });
 
   double get net => _money(collected - expenses - refunds);
   double get collectionRate =>
-      rentDue <= 0 ? 0 : (math.min(collected, rentDue) / rentDue);
+      rentDue <= 0 ? 0 : (math.min(collected - extras, rentDue) / rentDue);
 }
 
 double _money(double value) => (value * 100).roundToDouble() / 100;
@@ -188,7 +192,7 @@ class PeriodReport {
     final byProperty = <String, _PropertyTotals>{};
     _PropertyTotals property(String name) =>
         byProperty.putIfAbsent(name, _PropertyTotals.new);
-    double rentDue = 0, collected = 0, outstanding = 0;
+    double rentDue = 0, collected = 0, outstanding = 0, extras = 0;
 
     for (final month in period.months) {
       final f = MonthFinancials.build(
@@ -210,6 +214,10 @@ class PeriodReport {
           monthExpenses.where(isRefund).fold(0.0, (s, e) => s + e.amount));
       rentDue += f.expected;
       collected += f.collected;
+      extras += payments
+          .where(
+              (p) => p.isExtra && p.paymentMonth == month && p.amount.isFinite)
+          .fold(0.0, (s, p) => s + p.amount);
       outstanding += f.outstanding;
       monthRows.add([
         monthName.format(DateTime.parse('$month-01')),
@@ -317,6 +325,7 @@ class PeriodReport {
     final totals = ReportTotals(
       rentDue: _money(rentDue),
       collected: _money(collected),
+      extras: _money(extras),
       outstanding: _money(outstanding),
       expenses: spentTotal,
       refunds: refundTotal,
@@ -338,7 +347,8 @@ class PeriodReport {
         firstMonth == lastMonth ? firstMonth : '$firstMonth – $lastMonth'
       ],
       ['Rent due (AED)', totals.rentDue],
-      ['Rent collected (AED)', totals.collected],
+      ['Rent collected (AED)', _money(totals.collected - totals.extras)],
+      if (totals.extras > 0) ['Extra payments (AED)', totals.extras],
       ['Outstanding (AED)', totals.outstanding],
       [
         'Collection rate',
@@ -435,7 +445,8 @@ class PeriodReport {
         'Tenant',
         'Property',
         'Room',
-        'Rent month',
+        'For',
+        'Month',
         'Amount (AED)',
       ], [
         for (final p in received)
@@ -444,6 +455,7 @@ class PeriodReport {
             payerName(p.tenantId),
             payerBuilding(p.tenantId),
             payerRoom(p.tenantId),
+            p.isExtra ? p.label : 'Rent',
             DateTime.tryParse('${p.paymentMonth}-01') == null
                 ? p.paymentMonth
                 : monthName.format(DateTime.parse('${p.paymentMonth}-01')),

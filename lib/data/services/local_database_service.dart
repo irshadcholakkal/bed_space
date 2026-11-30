@@ -41,7 +41,7 @@ class LocalDatabaseService {
     final path = kIsWeb ? name : join(await getDatabasesPath(), name);
     return await openDatabase(
       path,
-      version: 14,
+      version: 15,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -75,6 +75,11 @@ class LocalDatabaseService {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion >= 2 && oldVersion < 15) {
+      await _addColumn(
+          db, 'tenants', 'monthly_extras', "TEXT NOT NULL DEFAULT '[]'");
+      await _addColumn(db, 'payments', 'label', "TEXT NOT NULL DEFAULT ''");
+    }
     if (oldVersion >= 2 && oldVersion < 14) {
       await _addColumn(
           db, 'tenants', 'monthly_discount', 'REAL NOT NULL DEFAULT 0');
@@ -203,7 +208,8 @@ class LocalDatabaseService {
         rent_due_day INTEGER,
         active TEXT,
         checkout_date TEXT,
-        monthly_discount REAL NOT NULL DEFAULT 0
+        monthly_discount REAL NOT NULL DEFAULT 0,
+        monthly_extras TEXT NOT NULL DEFAULT '[]'
       )
     ''');
 
@@ -214,7 +220,8 @@ class LocalDatabaseService {
         amount REAL,
         payment_month TEXT,
         paid_date TEXT,
-        discount REAL NOT NULL DEFAULT 0
+        discount REAL NOT NULL DEFAULT 0,
+        label TEXT NOT NULL DEFAULT ''
       )
     ''');
 

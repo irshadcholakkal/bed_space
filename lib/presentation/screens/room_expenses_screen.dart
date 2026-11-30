@@ -107,7 +107,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
           _Entry(
             title: tenant.tenantName,
             subtitle:
-                '${place(tenant.roomId)}Rent for ${_monthLabel(p.paymentMonth)}',
+                '${place(tenant.roomId)}${p.isExtra ? p.label : 'Rent'} for ${_monthLabel(p.paymentMonth)}',
             roomId: tenant.roomId,
             month: p.paymentMonth,
             date: p.paidDate,

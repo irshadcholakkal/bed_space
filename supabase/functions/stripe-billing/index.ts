@@ -1,7 +1,8 @@
 import { database, required } from '../_shared/backend.ts';
 import { stripeClient } from '../_shared/stripe.ts';
 import {
-  billingCycle, LIVE_STATUSES, PRICE_LOOKUP_KEYS, trialEndFor,
+  billingCycle, LIVE_STATUSES, planSwitch, PlanSwitchError, PRICE_LOOKUP_KEYS,
+  subscriptionState, switchOutcome, switchQuote, trialEndFor,
 } from '../_shared/stripe-billing.mjs';
 
 /// Starts a Stripe Checkout for a Bedspace membership, or opens the Stripe
@@ -9,6 +10,8 @@ import {
 ///
 /// POST { action: 'checkout', billing_cycle: 'monthly' | 'annual' }
 /// POST { action: 'portal' }
+/// POST { action: 'preview_switch' | 'switch_plan', billing_cycle: 'annual' }
+///   Monthly → annual: the price of switching today, then the switch itself.
 /// Replies { url } to open in the browser.
 Deno.serve(async (request: Request) => {
   const appUrl = Deno.env.get('APP_URL') || 'https://bedspace.thepercentagecompany.com';
@@ -44,7 +47,7 @@ Deno.serve(async (request: Request) => {
 
     const input = await request.json().catch(() => ({}));
     const [member] = await database(
-      `subscriptions?user_id=eq.${user.id}&select=trial_ends_at,suspended,admin_blocked,stripe_customer_id,stripe_status`,
+      `subscriptions?user_id=eq.${user.id}&select=trial_ends_at,suspended,admin_blocked,stripe_customer_id,stripe_subscription_id,stripe_status`,
     );
     if (!member) return reply({ error: 'Your membership has not been set up yet. Contact support.' }, 409);
     if (member.suspended || member.admin_blocked) {
@@ -68,6 +71,101 @@ Deno.serve(async (request: Request) => {
       });
       return reply({ url: portal.url, portal: true });
     }
+    if (input.action === 'preview_switch' || input.action === 'switch_plan') {
+      if (!subscribed || !member.stripe_subscription_id) {
+        return reply({ error: 'Subscribe first to choose a plan.' }, 409);
+      }
+      const subscription = await stripe.subscriptions.retrieve(member.stripe_subscription_id);
+      let plan;
+      try {
+        plan = planSwitch(subscription, input.billing_cycle);
+      } catch (error) {
+        if (error instanceof PlanSwitchError) return reply({ error: error.message }, 409);
+        throw error;
+      }
+      const annual = await stripe.prices.list({
+        lookup_keys: [PRICE_LOOKUP_KEYS.annual], active: true, limit: 1,
+      });
+      const price = annual.data[0];
+      if (!price) throw new Error('Stripe annual price is missing');
+      const items = [{ id: plan.item, price: price.id }];
+
+      if (input.action === 'preview_switch') {
+        if (plan.trialing) {
+          return reply({
+            trialing: true,
+            amount_due_cents: 0,
+            credit_cents: 0,
+            tax_cents: 0,
+            currency: String(price.currency).toUpperCase(),
+            next_charge_cents: price.unit_amount,
+            next_charge_at: subscription.trial_end
+              ? new Date(subscription.trial_end * 1000).toISOString() : null,
+          });
+        }
+        const preview = await stripe.invoices.createPreview({
+          customer: member.stripe_customer_id,
+          subscription: subscription.id,
+          subscription_details: {
+            items,
+            proration_behavior: 'always_invoice',
+            billing_cycle_anchor: 'now',
+          },
+        });
+        return reply({
+          trialing: false,
+          ...switchQuote(preview),
+          next_charge_cents: price.unit_amount,
+          next_charge_at: new Date(Date.now() + 365 * 86400_000).toISOString(),
+        });
+      }
+
+      let updated;
+      try {
+        updated = await stripe.subscriptions.update(subscription.id, {
+          items,
+          ...plan.update,
+          expand: ['latest_invoice.payment_intent'],
+        }, { idempotencyKey: `bedspace-switch-${subscription.id}-${input.request_id ?? Date.now()}` });
+      } catch (error) {
+        if ((error as { type?: string }).type === 'StripeCardError') {
+          return reply({
+            outcome: 'failed',
+            error: (error as Error).message || 'Your card was declined.',
+          });
+        }
+        throw error;
+      }
+      // Expanded above, so an object (never a bare id) when present.
+      const invoice = plan.trialing ? null : updated.latest_invoice as {
+        status: string; amount_due: number; amount_paid: number; currency: string;
+        hosted_invoice_url?: string | null; payment_intent?: unknown;
+      } | null;
+      const outcome = switchOutcome(updated, invoice);
+      if (outcome === 'switched') {
+        // Show the new plan straight away; the webhook confirms it too.
+        const state = subscriptionState(updated);
+        await database('rpc/stripe_sync_subscription', {
+          method: 'POST',
+          body: JSON.stringify({
+            p_customer: member.stripe_customer_id, p_subscription: state.subscription_id,
+            p_status: state.status, p_billing_cycle: state.billing_cycle,
+            p_cancel_at_period_end: state.cancel_at_period_end,
+          }),
+        });
+      }
+      return reply({
+        outcome,
+        amount_paid_cents: invoice?.amount_paid ?? 0,
+        currency: String(invoice?.currency ?? price.currency).toUpperCase(),
+        // Where the bank confirmation happens (Stripe-hosted invoice page).
+        url: outcome === 'requires_action' ? invoice?.hosted_invoice_url : undefined,
+        error: outcome === 'failed'
+          ? 'Your card was declined, so you are still on the monthly plan.'
+          : undefined,
+      });
+    }
+
     if (input.action !== 'checkout') return reply({ error: 'Unknown action' }, 400);
 
     let cycle: string;

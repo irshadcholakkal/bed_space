@@ -406,15 +406,10 @@ class ManagementRepository {
   }
 
   Future<void> addPayment(PaymentModel payment) async {
+    // Keep every field (discount, label); only fill in a missing ID.
     final paymentWithId =
         payment.paymentId == null || payment.paymentId!.isEmpty
-            ? PaymentModel(
-                paymentId: const Uuid().v4(),
-                tenantId: payment.tenantId,
-                amount: payment.amount,
-                paymentMonth: payment.paymentMonth,
-                paidDate: payment.paidDate,
-              )
+            ? payment.copyWith(paymentId: const Uuid().v4())
             : payment;
 
     await _enqueue('ADD_PAYMENT', paymentWithId);

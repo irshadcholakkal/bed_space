@@ -138,6 +138,16 @@ class AddPayment extends ManagementEvent {
   List<Object> get props => [payment];
 }
 
+/// Removes a payment (used for extra payments recorded by mistake).
+class DeletePayment extends ManagementEvent {
+  final String paymentId;
+
+  const DeletePayment(this.paymentId);
+
+  @override
+  List<Object> get props => [paymentId];
+}
+
 // Expenses
 class AddExpense extends ManagementEvent {
   final ExpenseModel expense;

@@ -272,7 +272,7 @@ async function workspaceData(sheet: Sheet, granted: string[]) {
   }
   if (granted.includes("payment_history")) {
     const [payments, allTenants, bookings] = await sheet.read(
-      "Payments!A2:E",
+      "Payments!A2:G",
       "Tenants!A2:B",
       "Bookings!A2:B",
     );
@@ -295,6 +295,7 @@ function payment(row: Row) {
     amount: row[2],
     month: row[3],
     date: row[4],
+    label: row[6] ?? "",
   };
 }
 function validateDate(value: unknown, pattern: RegExp): string {
@@ -581,7 +582,7 @@ Deno.serve(async (request: Request) => {
       const month = validateDate(input.month, monthPattern);
       const [tenants, payments] = await sheet.read(
         "Tenants!A2:L",
-        "Payments!A2:E",
+        "Payments!A2:G",
       );
       const tenant = tenants[find(tenants, input.tenant)];
       if (!tenant || !active(tenant)) {
@@ -589,7 +590,9 @@ Deno.serve(async (request: Request) => {
       }
       const rent = Number(tenant[6]) || 0;
       const paid = rows(payments).filter((row) =>
-        String(row[1]) === String(tenant[0]) && row[3] === month
+        // Labelled rows (column G) are extras such as parking, not rent.
+        String(row[1]) === String(tenant[0]) && row[3] === month &&
+        !String(row[6] ?? "").trim()
       )
         .reduce((sum, row) => sum + (Number(row[2]) || 0), 0);
       return reply({
@@ -732,7 +735,7 @@ async function perform(
           },
         });
         await sheet.request(
-          `/values/Payments!A${index + 2}:E${index + 2}:clear`,
+          `/values/Payments!A${index + 2}:G${index + 2}:clear`,
           "POST",
           {},
         );

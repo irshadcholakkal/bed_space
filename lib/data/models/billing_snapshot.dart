@@ -17,7 +17,9 @@ class BillingSnapshot {
       required this.buildingName,
       required this.roomName,
       required Iterable<PaymentModel> payments})
+      // Rent only: extra payments (with a label) never settle rent.
       : payments = List.unmodifiable(payments.where((payment) =>
+            !payment.isExtra &&
             payment.tenantId == tenant.tenantId &&
             payment.paymentMonth == month)) {
     if (!RegExp(r'^\d{4}-(0[1-9]|1[0-2])$').hasMatch(month)) {

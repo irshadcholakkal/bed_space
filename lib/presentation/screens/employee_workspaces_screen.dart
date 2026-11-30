@@ -663,7 +663,12 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspaceScreen> {
                 ListTile(
                   title: Text(
                       'AED ${payment['amount']} · ${payment['tenant_name'] ?? payment['tenant']}'),
-                  subtitle: Text('${payment['month']} · ${payment['date']}'),
+                  subtitle: Text([
+                    if ('${payment['label'] ?? ''}'.trim().isNotEmpty)
+                      '${payment['label']}',
+                    '${payment['month']}',
+                    '${payment['date']}',
+                  ].join(' · ')),
                   trailing: canVoid
                       ? TextButton(
                           onPressed: !canSave

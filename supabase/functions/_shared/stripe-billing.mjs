@@ -112,3 +112,80 @@ export function webhookAction(event) {
       return null;
   }
 }
+
+/// Monthly price × 12 minus the annual price, in fils, for the upgrade offer.
+export const ANNUAL_SAVING_CENTS = 50_00 * 12 - 540_00;
+
+/// An error whose message is written for the owner and can be shown as is.
+export class PlanSwitchError extends Error {}
+
+/// Checks that a subscription can move to [target] and returns how to update
+/// it. Only monthly → annual is offered in the app; the other way round
+/// happens at renewal through the Stripe portal.
+///
+/// - During the free trial the price is swapped with nothing charged; the
+///   first annual payment is taken when the trial ends.
+/// - Otherwise the annual year starts today: the unused part of the month is
+///   credited and the difference charged now. If the card fails the
+///   subscription stays monthly (pending_if_incomplete).
+export function planSwitch(subscription, target) {
+  if (target !== 'annual') {
+    throw new PlanSwitchError('To move to monthly billing, use Manage subscription.');
+  }
+  const status = subscription?.status;
+  if (status === 'past_due' || status === 'unpaid' || status === 'incomplete') {
+    throw new PlanSwitchError('Update your payment method first, then switch plans.');
+  }
+  if (status !== 'active' && status !== 'trialing') {
+    throw new PlanSwitchError('Subscribe first to choose a plan.');
+  }
+  if (subscription.cancel_at_period_end) {
+    throw new PlanSwitchError('Your plan is set to cancel. Renew it in Manage subscription first.');
+  }
+  const item = subscription?.items?.data?.[0];
+  if (!item?.id) throw new PlanSwitchError('Your subscription could not be read. Contact support.');
+  if (cycleOfPrice(item.price) === 'annual') {
+    throw new PlanSwitchError('You are already on the annual plan.');
+  }
+  const trialing = status === 'trialing';
+  return {
+    item: item.id,
+    trialing,
+    update: trialing
+      ? { proration_behavior: 'none' }
+      : {
+        proration_behavior: 'always_invoice',
+        billing_cycle_anchor: 'now',
+        payment_behavior: 'pending_if_incomplete',
+      },
+  };
+}
+
+/// What an upgrade preview invoice means for the owner, in fils.
+export function switchQuote(invoice) {
+  const lines = invoice?.lines?.data ?? [];
+  const credit = lines
+    .filter((line) => Number(line?.amount) < 0)
+    .reduce((sum, line) => sum - Number(line.amount), 0);
+  const tax = (invoice?.total_tax_amounts ?? [])
+    .reduce((sum, t) => sum + Number(t?.amount || 0), 0);
+  return {
+    amount_due_cents: Math.max(0, Number(invoice?.amount_due) || 0),
+    credit_cents: credit,
+    tax_cents: tax,
+    currency: String(invoice?.currency || 'aed').toUpperCase(),
+  };
+}
+
+/// The result of an upgrade: 'switched' once the new price applies and the
+/// invoice (if any) is paid, 'requires_action' when the bank wants the owner
+/// to confirm, otherwise 'failed' (the plan stays monthly).
+export function switchOutcome(subscription, invoice) {
+  const paid = !invoice || invoice.status === 'paid' || Number(invoice.amount_due) === 0;
+  if (!subscription?.pending_update && paid) return 'switched';
+  const intent = invoice?.payment_intent;
+  if (intent && typeof intent === 'object' && intent.status === 'requires_action') {
+    return 'requires_action';
+  }
+  return 'failed';
+}

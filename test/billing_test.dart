@@ -42,11 +42,37 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-        MaterialApp(home: BillingActionsScreen(bill: bill([payment]))));
-    expect(find.text('Rent invoice'), findsOneWidget);
-    expect(find.text('Payment receipts'), findsOneWidget);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Payment status'));
+    String? shownMonth;
+    await tester.pumpWidget(MaterialApp(
+        home: BillingActionsScreen(
+            bill: bill([payment]),
+            clock: () => DateTime(2026, 11, 8),
+            monthBill: (month) {
+              shownMonth = month;
+              return BillingSnapshot(
+                  tenant: tenant,
+                  month: month,
+                  buildingName: 'Palm Residence',
+                  roomName: 'Room 101 / Subroom A',
+                  payments: [payment]);
+            })));
+    expect(find.text('RENT INVOICE'), findsOneWidget);
+    expect(find.text('PAYMENT RECEIPTS · 1'), findsOneWidget);
+    // Late with money left: the reminder comes first, with a preview.
+    expect(find.text('Part paid'), findsNothing);
+    expect(find.text('Partially paid'), findsOneWidget);
+    expect(find.text('Asks for AED 500, due 5 Nov'), findsOneWidget);
+    expect(find.text('AED 500 left of AED 900'), findsOneWidget);
+
+    // Another month without leaving the screen.
+    await tester.tap(find.byTooltip('Previous month'));
+    await tester.pump();
+    expect(shownMonth, '2026-10');
+    expect(find.text('October 2026'), findsOneWidget);
+    await tester.tap(find.byTooltip('Next month'));
+    await tester.pump();
+
+    await tester.tap(find.text('Payment status'));
     await tester.pumpAndSettle();
     expect(find.text('Open WhatsApp'), findsOneWidget);
     final fields =
@@ -55,6 +81,28 @@ void main() {
     expect(fields.last.controller!.text, contains('AED 500.00'));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('messages and documents fit a small phone with large text',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Widget app(Widget home) => MaterialApp(
+        home: MediaQuery(
+            data: const MediaQueryData(
+                size: Size(320, 640), textScaler: TextScaler.linear(1.5)),
+            child: home));
+    await tester.pumpWidget(app(BillingActionsScreen(
+        bill: bill([payment]), monthBill: (_) => bill([payment]))));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(app(Scaffold(
+        body: WhatsAppDraft(message: 'Hello', phone: tenant.phone))));
+    await tester.pump();
+    expect(find.text('Open WhatsApp'), findsOneWidget);
+    expect(find.text('Copy message'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   test(

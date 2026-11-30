@@ -382,7 +382,8 @@ class GoogleSheetsService {
         'rent_due_day',
         'active',
         'checkout_date',
-        'monthly_discount'
+        'monthly_discount',
+        'monthly_extras'
       ],
       'Payments': [
         'payment_id',
@@ -390,7 +391,8 @@ class GoogleSheetsService {
         'amount',
         'payment_month',
         'paid_date',
-        'discount'
+        'discount',
+        'label'
       ],
       'Expenses': [
         'id',
@@ -650,20 +652,21 @@ class GoogleSheetsService {
     ]);
   }
 
-  /// Workspaces made before discounts get the new last column and header:
-  /// Tenants M = monthly_discount, Payments F = discount.
-  Future<void> _ensureDiscountColumn(String tab) {
+  /// Older workspaces get the newer last columns and headers:
+  /// Tenants M:N = monthly_discount, monthly_extras;
+  /// Payments F:G = discount, label.
+  Future<void> _ensureLatestColumns(String tab) {
     return _columnsReady[tab] ??=
-        _prepareDiscountColumn(tab).catchError((Object error) {
+        _prepareLatestColumns(tab).catchError((Object error) {
       _columnsReady.remove(tab);
       throw error;
     });
   }
 
-  Future<void> _prepareDiscountColumn(String tab) async {
-    final (columns, cell, header) = tab == 'Tenants'
-        ? (13, 'M1', 'monthly_discount')
-        : (6, 'F1', 'discount');
+  Future<void> _prepareLatestColumns(String tab) async {
+    final (columns, cells, header) = tab == 'Tenants'
+        ? (14, 'M1:N1', ['monthly_discount', 'monthly_extras'])
+        : (7, 'F1:G1', ['discount', 'label']);
     final response = await http
         .get(Uri.parse('$_baseUrl/$sheetId?fields=sheets.properties'),
             headers: await _headers)
@@ -697,16 +700,14 @@ class GoogleSheetsService {
               }))
           .timeout(const Duration(seconds: 30));
       if (expanded.statusCode != 200) {
-        throw StateError('Could not add discounts to the $tab tab.');
+        throw StateError('Could not add new columns to the $tab tab.');
       }
     }
-    final current = await _readRange(tab, cell);
+    final current = await _readRange(tab, cells);
     if (current.isEmpty ||
         current.first.isEmpty ||
-        current.first.first != header) {
-      await _writeRange(tab, cell, [
-        [header]
-      ]);
+        current.first.join(',') != header.join(',')) {
+      await _writeRange(tab, cells, [header]);
     }
   }
 
@@ -825,8 +826,8 @@ class GoogleSheetsService {
 
   // Tenants CRUD
   Future<List<TenantModel>> getTenants() async {
-    await _ensureDiscountColumn('Tenants');
-    final rows = await _readRange('Tenants', 'A2:M');
+    await _ensureLatestColumns('Tenants');
+    final rows = await _readRange('Tenants', 'A2:N');
     return rows.where((row) => row.isNotEmpty && row[0].isNotEmpty).map((row) {
       return TenantModel.fromJson({
         'tenant_id': row[0],
@@ -844,13 +845,14 @@ class GoogleSheetsService {
         'active': row.length > 10 ? row[10] : 'TRUE',
         'checkout_date': row.length > 11 ? row[11] : '',
         'monthly_discount': row.length > 12 ? row[12] : '0',
+        'monthly_extras': row.length > 13 ? row[13] : '[]',
       });
     }).toList();
   }
 
   Future<void> addTenant(TenantModel tenant) async {
-    await _ensureDiscountColumn('Tenants');
-    final rows = await _readRange('Tenants', 'A:M');
+    await _ensureLatestColumns('Tenants');
+    final rows = await _readRange('Tenants', 'A:N');
     final newRow = [
       (tenant.tenantId != null && tenant.tenantId!.isNotEmpty)
           ? tenant.tenantId!
@@ -867,21 +869,22 @@ class GoogleSheetsService {
       tenant.active ? 'TRUE' : 'FALSE',
       tenant.checkoutDate?.toIso8601String().split('T')[0] ?? '',
       tenant.monthlyDiscount.toString(),
+      MonthlyExtra.encode(tenant.monthlyExtras),
     ];
     final existing =
         rows.indexWhere((row) => row.isNotEmpty && row[0] == newRow[0]);
     if (existing < 0) {
-      await _appendRow('Tenants', 'A:M', newRow);
+      await _appendRow('Tenants', 'A:N', newRow);
     } else {
       final rowNumber = existing + 1;
-      await _writeRange('Tenants', 'A$rowNumber:M$rowNumber', [newRow]);
+      await _writeRange('Tenants', 'A$rowNumber:N$rowNumber', [newRow]);
     }
   }
 
   // Payments CRUD
   Future<List<PaymentModel>> getPayments() async {
-    await _ensureDiscountColumn('Payments');
-    final rows = await _readRange('Payments', 'A2:F');
+    await _ensureLatestColumns('Payments');
+    final rows = await _readRange('Payments', 'A2:G');
     return rows.where((row) => row.isNotEmpty && row[0].isNotEmpty).map((row) {
       return PaymentModel.fromJson({
         'payment_id': row[0],
@@ -892,13 +895,14 @@ class GoogleSheetsService {
             ? row[4]
             : DateTime.now().toIso8601String().split('T')[0],
         'discount': row.length > 5 ? row[5] : '0',
+        'label': row.length > 6 ? row[6] : '',
       });
     }).toList();
   }
 
   Future<void> addPayment(PaymentModel payment) async {
-    await _ensureDiscountColumn('Payments');
-    final rows = await _readRange('Payments', 'A:F');
+    await _ensureLatestColumns('Payments');
+    final rows = await _readRange('Payments', 'A:G');
     final newRow = [
       (payment.paymentId != null && payment.paymentId!.isNotEmpty)
           ? payment.paymentId!
@@ -908,14 +912,15 @@ class GoogleSheetsService {
       payment.paymentMonth,
       payment.paidDate.toIso8601String().split('T')[0],
       payment.discount.toString(),
+      payment.label,
     ];
     final existing =
         rows.indexWhere((row) => row.isNotEmpty && row[0] == newRow[0]);
     if (existing < 0) {
-      await _appendRow('Payments', 'A:F', newRow);
+      await _appendRow('Payments', 'A:G', newRow);
     } else {
       final rowNumber = existing + 1;
-      await _writeRange('Payments', 'A$rowNumber:F$rowNumber', [newRow]);
+      await _writeRange('Payments', 'A$rowNumber:G$rowNumber', [newRow]);
     }
   }
 
@@ -1014,7 +1019,7 @@ class GoogleSheetsService {
   }
 
   Future<void> deleteTenant(String tenantId) async {
-    final rows = await _readRange('Tenants', 'A2:M');
+    final rows = await _readRange('Tenants', 'A2:N');
     for (int i = 0; i < rows.length; i++) {
       if (rows[i].isNotEmpty && rows[i][0] == tenantId) {
         // Ensure row has enough columns (up to index 10 for 'active')
@@ -1031,11 +1036,11 @@ class GoogleSheetsService {
   }
 
   Future<void> deletePayment(String paymentId) async {
-    final rows = await _readRange('Payments', 'A2:F');
+    final rows = await _readRange('Payments', 'A2:G');
     for (int i = 0; i < rows.length; i++) {
       if (rows[i].isNotEmpty && rows[i][0] == paymentId) {
-        await _writeRange('Payments', 'A${i + 2}:F${i + 2}', [
-          ['', '', '', '', '', '']
+        await _writeRange('Payments', 'A${i + 2}:G${i + 2}', [
+          ['', '', '', '', '', '', '']
         ]);
         break;
       }

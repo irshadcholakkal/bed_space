@@ -84,3 +84,43 @@ test('expanded or plain Stripe IDs are read the same way', () => {
   assert.equal(idOf({ id: 'cus_1' }), 'cus_1');
   assert.equal(idOf(null), undefined);
 });
+
+test('monthly subscribers can move to annual; the year starts today', async () => {
+  const { planSwitch, PlanSwitchError, switchQuote, switchOutcome, ANNUAL_SAVING_CENTS } =
+    await import('../supabase/functions/_shared/stripe-billing.mjs');
+  const monthly = (extra = {}) => ({
+    status: 'active', cancel_at_period_end: false,
+    items: { data: [{ id: 'si_1', price: { recurring: { interval: 'month' } } }] }, ...extra,
+  });
+  assert.equal(ANNUAL_SAVING_CENTS, 6000);
+  assert.deepEqual(planSwitch(monthly(), 'annual'), {
+    item: 'si_1', trialing: false,
+    update: { proration_behavior: 'always_invoice', billing_cycle_anchor: 'now',
+      payment_behavior: 'pending_if_incomplete' },
+  });
+  // In the free trial nothing is charged now.
+  assert.deepEqual(planSwitch(monthly({ status: 'trialing' }), 'annual').update,
+    { proration_behavior: 'none' });
+  for (const [sub, target] of [
+    [monthly(), 'monthly'],
+    [monthly({ status: 'past_due' }), 'annual'],
+    [monthly({ status: 'canceled' }), 'annual'],
+    [monthly({ cancel_at_period_end: true }), 'annual'],
+    [monthly({ items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] } }), 'annual'],
+  ]) {
+    assert.throws(() => planSwitch(sub, target), PlanSwitchError);
+  }
+
+  assert.deepEqual(switchQuote({
+    amount_due: 51450, currency: 'aed',
+    lines: { data: [{ amount: -3000 }, { amount: 54000 }] },
+    total_tax_amounts: [{ amount: 2450 }],
+  }), { amount_due_cents: 51450, credit_cents: 3000, tax_cents: 2450, currency: 'AED' });
+
+  assert.equal(switchOutcome({}, { status: 'paid', amount_due: 51450 }), 'switched');
+  assert.equal(switchOutcome({}, null), 'switched');
+  assert.equal(switchOutcome({ pending_update: {} },
+    { status: 'open', amount_due: 1, payment_intent: { status: 'requires_action' } }), 'requires_action');
+  assert.equal(switchOutcome({ pending_update: {} },
+    { status: 'open', amount_due: 1, payment_intent: { status: 'requires_payment_method' } }), 'failed');
+});

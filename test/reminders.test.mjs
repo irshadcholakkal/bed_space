@@ -112,3 +112,21 @@ test('monthly and one-off discounts lower what reminders ask for', () => {
   }).filter((r) => r.month === '2026-11');
   assert.deepEqual(reminders.map((r) => [r.tenant, r.balance]).sort(), [['Ali', 300], ['Cem', 400]]);
 });
+
+test('extra payments (with a label) never count as rent', () => {
+  const header = ['payment_id', 'tenant_id', 'amount', 'payment_month', 'paid_date',
+    'discount', 'label'];
+  const reminders = workspaceReminders({
+    tabs: {
+      Tenants: [tenantHeader, tenant('a', 'Ali', 5), tenant('b', 'Bea', 5)],
+      Payments: [header,
+        ['p1', 'a', 1000, '2026-11', '2026-11-02', 0, 'Parking'],
+        ['p2', 'b', 1000, '2026-11', '2026-11-02', 0, '']],
+      Bookings: [['booking_id']],
+    },
+    account: null,
+    today: [2026, 11, 20],
+  });
+  const overdue = reminders.filter((r) => r.month === '2026-11').map((r) => r.tenant);
+  assert.deepEqual(overdue, ['Ali']);
+});

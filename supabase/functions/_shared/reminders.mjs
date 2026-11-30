@@ -94,7 +94,9 @@ export function workspaceReminders({ tabs, account, today, daysBefore = 3, googl
       if (!id) continue;
       const rent = money(rentForMonth(tenant, y, m));
       const paid = money(payments
-        .filter((p) => text(p.tenant_id) === id && text(p.payment_month) === month)
+        // Labelled payments are extras (e.g. parking), never rent.
+        .filter((p) => text(p.tenant_id) === id && text(p.payment_month) === month
+          && !text(p.label))
         // A discount given with a payment settles rent like money does.
         .reduce((sum, p) => sum + number(p.amount) + Math.max(0, number(p.discount)), 0));
       if (rent <= 0 || paid >= rent) continue;

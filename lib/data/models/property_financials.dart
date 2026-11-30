@@ -80,7 +80,7 @@ class PropertyFinancials {
         continue;
       }
       result.add(PropertyTransaction(
-          title: '${tenant.tenantName} · Rent payment',
+          title: '${tenant.tenantName} · ${payment.isExtra ? payment.label : 'Rent payment'}',
           roomId: tenant.roomId,
           date: payment.paidDate,
           amount: payment.amount,

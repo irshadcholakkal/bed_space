@@ -50,7 +50,10 @@ void showCheckoutDialog(
     tenant.joiningDate.day,
   );
   final tenantPayments =
-      allPayments.where((p) => p.tenantId == tenant.tenantId).toList();
+      // Rent only: extra payments (parking, electricity…) are not rent.
+      allPayments
+          .where((p) => p.tenantId == tenant.tenantId && !p.isExtra)
+          .toList();
   final totalPaid = tenantPayments.fold<double>(
     0,
     (sum, p) => sum + p.amount,

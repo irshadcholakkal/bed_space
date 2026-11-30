@@ -162,8 +162,162 @@ void main() {
     expect(
         isStripePage(Uri.parse('https://checkout.stripe.com/c/pay/x')), isTrue);
     expect(isStripePage(Uri.parse('https://billing.stripe.com/p/x')), isTrue);
+    expect(isStripePage(Uri.parse('https://invoice.stripe.com/i/x')), isTrue);
     expect(isStripePage(Uri.parse('https://evil.example/checkout.stripe.com')),
         isFalse);
     expect(isStripePage(Uri.parse('http://checkout.stripe.com/x')), isFalse);
+  });
+
+  AccountAccess monthly({String status = 'active'}) => access(
+      paidUntil: _now.add(const Duration(days: 12)),
+      status: status,
+      cycle: 'monthly',
+      customer: true);
+
+  testWidgets('a monthly subscriber previews and switches to annual',
+      (tester) async {
+    final bodies = <Map<String, dynamic>>[];
+    var refreshes = 0;
+    await pump(
+        tester,
+        BillingScreen(
+            access: monthly(),
+            onRefresh: () => refreshes++,
+            request: (body) async {
+              bodies.add(body);
+              return body['action'] == 'preview_switch'
+                  ? {
+                      'trialing': false,
+                      'amount_due_cents': 51450,
+                      'credit_cents': 3000,
+                      'tax_cents': 2450,
+                      'next_charge_at': '2027-11-30T00:00:00Z',
+                    }
+                  : {'outcome': 'switched', 'amount_paid_cents': 51450};
+            },
+            open: (_) async => true));
+    expect(find.text('Active'), findsOneWidget);
+    expect(find.text('Save AED 60'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Switch to annual'));
+    await tester.pumpAndSettle();
+    expect(find.text('Credit for unused days'), findsOneWidget);
+    expect(find.text('− AED 30'), findsOneWidget);
+    expect(find.text('AED 514.50'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-switch')));
+    await tester.pumpAndSettle();
+    expect(bodies.map((b) => b['action']), ['preview_switch', 'switch_plan']);
+    expect(bodies.last['billing_cycle'], 'annual');
+    expect(find.text('You are on the annual plan'), findsOneWidget);
+    expect(find.text('Paid today'), findsOneWidget);
+    expect(refreshes, greaterThan(0));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a declined switch shows the failure and keeps monthly',
+      (tester) async {
+    await pump(
+        tester,
+        BillingScreen(
+            access: monthly(),
+            request: (body) async => body['action'] == 'preview_switch'
+                ? {'trialing': false, 'amount_due_cents': 51450}
+                : {
+                    'outcome': 'failed',
+                    'error':
+                        'Your card was declined, so you are still on the monthly plan.'
+                  },
+            open: (_) async => true));
+    await tester.tap(find.widgetWithText(FilledButton, 'Switch to annual'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-switch')));
+    await tester.pumpAndSettle();
+    expect(find.text('Payment failed'), findsOneWidget);
+    expect(find.textContaining('still on the monthly plan'), findsOneWidget);
+    expect(find.text('Update payment method'), findsOneWidget);
+    await tester.tap(find.text('Back to membership'));
+    await tester.pumpAndSettle();
+    expect(find.text('Monthly plan'), findsOneWidget);
+  });
+
+  testWidgets('a bank check opens the Stripe invoice page', (tester) async {
+    Uri? opened;
+    await pump(
+        tester,
+        BillingScreen(
+            access: monthly(),
+            request: (body) async => body['action'] == 'preview_switch'
+                ? {'trialing': false, 'amount_due_cents': 51450}
+                : {
+                    'outcome': 'requires_action',
+                    'url': 'https://invoice.stripe.com/i/acct_1/test'
+                  },
+            open: (url) async {
+              opened = url;
+              return true;
+            }));
+    await tester.tap(find.widgetWithText(FilledButton, 'Switch to annual'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-switch')));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirm with your bank'), findsOneWidget);
+    await tester.tap(find.text('Approve payment'));
+    await tester.pumpAndSettle();
+    expect(opened?.host, 'invoice.stripe.com');
+  });
+
+  testWidgets('annual, cancelling and failed plans offer no switch',
+      (tester) async {
+    for (final a in [
+      access(
+          status: 'active',
+          cycle: 'annual',
+          customer: true,
+          paidUntil: _now.add(const Duration(days: 100))),
+      access(
+          status: 'active',
+          cycle: 'monthly',
+          customer: true,
+          cancelling: true,
+          paidUntil: _now.add(const Duration(days: 5))),
+      access(
+          status: 'past_due',
+          cycle: 'monthly',
+          customer: true,
+          paidUntil: _now.add(const Duration(days: 5))),
+    ]) {
+      await pump(
+          tester,
+          BillingScreen(
+              access: a, request: (_) async => {}, open: (_) async => true));
+      expect(find.text('Switch to annual'), findsNothing);
+    }
+    expect(find.text('Payment failed'), findsOneWidget); // status pill
+  });
+
+  testWidgets('payment results: success, then cancelled checkout',
+      (tester) async {
+    await pump(
+        tester,
+        BillingScreen(
+            access: monthly(),
+            checkoutResult: 'success',
+            request: (_) async => {},
+            open: (_) async => true));
+    expect(find.text('Payment successful'), findsOneWidget);
+    expect(find.text('Go to my workspace'), findsOneWidget);
+
+    await pump(
+        tester,
+        BillingScreen(
+            key: const ValueKey('cancelled'),
+            access: access(),
+            checkoutResult: 'cancelled',
+            request: (_) async => {},
+            open: (_) async => true));
+    expect(find.text('Checkout cancelled'), findsOneWidget);
+    expect(find.textContaining('You have not been charged'), findsOneWidget);
+    await tester.tap(find.text('Choose a plan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Subscribe monthly'), findsOneWidget);
   });
 }

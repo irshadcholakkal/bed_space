@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// Tenant data model
 class TenantModel {
   final String? tenantId;
@@ -16,6 +18,10 @@ class TenantModel {
   /// Taken off the rent every month (prorated with it in part months).
   final double monthlyDiscount;
 
+  /// Regular extra amounts collected each month besides rent, e.g. parking.
+  /// They show as upcoming but are never counted as owed.
+  final List<MonthlyExtra> monthlyExtras;
+
   TenantModel({
     this.tenantId,
     required this.tenantName,
@@ -30,6 +36,7 @@ class TenantModel {
     required this.active,
     this.checkoutDate,
     this.monthlyDiscount = 0,
+    this.monthlyExtras = const [],
   });
 
   Map<String, dynamic> toJson() {
@@ -47,6 +54,7 @@ class TenantModel {
       'active': active ? 'TRUE' : 'FALSE',
       'checkout_date': checkoutDate?.toIso8601String().split('T')[0] ?? '',
       'monthly_discount': monthlyDiscount,
+      'monthly_extras': MonthlyExtra.encode(monthlyExtras),
     };
   }
 
@@ -72,6 +80,7 @@ class TenantModel {
             double.tryParse(json['monthly_discount']?.toString() ?? '') ?? 0;
         return value.isFinite && value > 0 ? value : 0.0;
       }(),
+      monthlyExtras: MonthlyExtra.decode(json['monthly_extras']),
     );
   }
 
@@ -89,6 +98,7 @@ class TenantModel {
     bool? active,
     DateTime? checkoutDate,
     double? monthlyDiscount,
+    List<MonthlyExtra>? monthlyExtras,
   }) {
     return TenantModel(
       tenantId: tenantId ?? this.tenantId,
@@ -104,6 +114,93 @@ class TenantModel {
       active: active ?? this.active,
       checkoutDate: checkoutDate ?? this.checkoutDate,
       monthlyDiscount: monthlyDiscount ?? this.monthlyDiscount,
+      monthlyExtras: monthlyExtras ?? this.monthlyExtras,
     );
+  }
+}
+
+/// An amount collected every month besides rent, from [fromMonth] until
+/// [untilMonth] (both yyyy-MM, inclusive; no end when [untilMonth] is null).
+class MonthlyExtra {
+  final String id;
+  final String label;
+  final double amount;
+  final String fromMonth;
+  final String? untilMonth;
+
+  MonthlyExtra({
+    required this.id,
+    required String label,
+    required this.amount,
+    required this.fromMonth,
+    this.untilMonth,
+  }) : label = label.trim();
+
+  /// Whether it is collected in [month] (yyyy-MM).
+  bool appliesTo(String month) =>
+      fromMonth.compareTo(month) <= 0 &&
+      (untilMonth == null || month.compareTo(untilMonth!) <= 0);
+
+  MonthlyExtra copyWith(
+          {String? label,
+          double? amount,
+          String? fromMonth,
+          String? untilMonth,
+          bool clearUntil = false}) =>
+      MonthlyExtra(
+        id: id,
+        label: label ?? this.label,
+        amount: amount ?? this.amount,
+        fromMonth: fromMonth ?? this.fromMonth,
+        untilMonth: clearUntil ? null : untilMonth ?? this.untilMonth,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'amount': amount,
+        'from': fromMonth,
+        if (untilMonth != null) 'until': untilMonth,
+      };
+
+  static final _month = RegExp(r'^\d{4}-(0[1-9]|1[0-2])$');
+
+  static MonthlyExtra? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final label = json['label']?.toString().trim() ?? '';
+    final amount = double.tryParse(json['amount']?.toString() ?? '') ?? 0;
+    final from = json['from']?.toString() ?? '';
+    final until = json['until']?.toString();
+    if (label.isEmpty || !amount.isFinite || amount <= 0) return null;
+    if (!_month.hasMatch(from)) return null;
+    return MonthlyExtra(
+      id: json['id']?.toString() ?? '$label-$from',
+      label: label,
+      amount: amount,
+      fromMonth: from,
+      untilMonth: until != null && _month.hasMatch(until) ? until : null,
+    );
+  }
+
+  /// Stored in one Sheets cell as JSON; "[]" when there are none.
+  static String encode(List<MonthlyExtra> extras) =>
+      jsonEncode([for (final e in extras) e.toJson()]);
+
+  /// Reads the stored JSON, skipping anything unreadable.
+  static List<MonthlyExtra> decode(Object? value) {
+    Object? list = value;
+    if (value is String) {
+      if (value.trim().isEmpty) return const [];
+      try {
+        list = jsonDecode(value);
+      } on FormatException {
+        return const [];
+      }
+    }
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (MonthlyExtra.fromJson(item) case final extra?) extra,
+    ];
   }
 }

@@ -296,7 +296,7 @@ void main() {
     try {
       expect((await local.getRooms()).single.roomNumber, 'Old room');
       expect((await local.getRooms()).single.media, isEmpty);
-      expect(await db.getVersion(), 14);
+      expect(await db.getVersion(), 15);
       final media = jsonEncode([photo.toJson(), video.toJson()]);
       await db.update('rooms', {'media_json': media},
           where: 'room_id = ?', whereArgs: ['old']);

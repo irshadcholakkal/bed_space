@@ -379,6 +379,9 @@ List<Widget> freeBedPicker({
   required String? selectedBedId,
   required ValueChanged<String> onBuilding,
   required void Function(RoomModel room, BedModel bed) onBed,
+
+  /// Extra words on a bed chip, e.g. "free from 5 Dec".
+  String? Function(BedModel bed)? bedNote,
 }) {
   final openRooms = rooms
       .where((room) =>
@@ -424,7 +427,8 @@ List<Widget> freeBedPicker({
               ChoiceChip(
                 key: ValueKey('bed-${bed.bedId}'),
                 label: Text('${bedLabel(room, bed, bedsOf(room.roomId))} · '
-                    '${formatMoney(bedRent(room, bed))}'),
+                    '${formatMoney(bedRent(room, bed))}'
+                    '${bedNote?.call(bed) == null ? '' : ' · ${bedNote!(bed)}'}'),
                 selected: bed.bedId == selectedBedId,
                 onSelected: (_) => onBed(room, bed),
               ),

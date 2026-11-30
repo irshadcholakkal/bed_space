@@ -8,6 +8,7 @@ import 'package:bed_space/presentation/screens/bookings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'property_financials_test.dart' as fixtures;
 
@@ -111,26 +112,35 @@ void main() {
                 child: const MaterialApp(home: BookingsScreen()))));
         await tester.tap(find.text('Book a bed'));
         await tester.pumpAndSettle();
-        // TextFormField exposes its decoration through the descendant TextField.
         Finder input(String label) => find.byWidgetPredicate((widget) =>
             widget is TextField && widget.decoration?.labelText == label);
-        await tester.enterText(input('Tenant name'), 'Future Tenant');
-        await tester.enterText(input('Phone number'), '0501234567');
-        final dropdown = find.byType(DropdownButtonFormField<String>);
-        await tester.ensureVisible(dropdown);
-        await tester.tap(dropdown);
+        // Two buildings: choose one to see its beds.
+        await tester.tap(find.byKey(const ValueKey('building-b1')));
         await tester.pumpAndSettle();
-        await tester.tap(find.textContaining('lower 1').last);
+        // Beds that free up by the move-in day say so on the chip.
+        final chip = find.byKey(const ValueKey('bed-bed'));
+        await tester.ensureVisible(chip);
+        expect(find.textContaining(RegExp(r'free \d')),
+            occupied ? findsOneWidget : findsNothing);
+        await tester.tap(chip);
         await tester.pumpAndSettle();
+        if (occupied) {
+          expect(find.textContaining('They stay checked in'), findsOneWidget);
+        }
+        final rentMonth = DateFormat('MMMM').format(DateTime.now());
         for (final pair in [
-          ('Monthly rent (AED)', '1000'),
-          ('Advance received (AED)', '200'),
-          ('Rent received for move-in month (AED)', '500'),
+          ('Full name', 'Future Tenant'),
+          ('Phone (WhatsApp)', '0501234567'),
+          ('Monthly rent', '1000'),
+          ('Deposit (advance)', '200'),
+          ('$rentMonth rent', '500'),
         ]) {
           await tester.ensureVisible(input(pair.$1));
           await tester.enterText(input(pair.$1), pair.$2);
+          await tester.pump();
         }
-        await tester.tap(find.text('Save booking'));
+        expect(find.text('Paid on'), findsOneWidget);
+        await tester.tap(find.text('Reserve bed'));
         await tester.pumpAndSettle();
         expect(repository.saved?.tenantName, 'Future Tenant');
         expect(repository.saved?.advanceAmount, 200);

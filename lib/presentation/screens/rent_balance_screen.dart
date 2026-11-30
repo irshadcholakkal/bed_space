@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:uuid/uuid.dart';
 import '../blocs/management/management_bloc.dart';
 import '../../data/models/billing_snapshot.dart';
 import '../../data/models/expense_model.dart';
@@ -113,6 +114,21 @@ class RentBalanceScreen extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               children: [
                 _Summary(ledger: ledger),
+                if (tenant.active) ...[
+                  const SizedBox(height: 20),
+                  const _SectionTitle('Upcoming', trailing: 'next 3 months'),
+                  _UpcomingCard(ledger: ledger),
+                  const SizedBox(height: 20),
+                  _SectionTitle('Monthly extras',
+                      trailing: tenant.monthlyExtras.isEmpty
+                          ? null
+                          : '${tenant.monthlyExtras.length}'),
+                  _ExtrasCard(ledger: ledger),
+                ] else if (tenant.monthlyExtras.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  const _SectionTitle('Monthly extras'),
+                  _ExtrasCard(ledger: ledger),
+                ],
                 const SizedBox(height: 20),
                 _SectionTitle('Months', trailing: '${ledger.months.length}'),
                 _Card(children: [
@@ -125,10 +141,12 @@ class RentBalanceScreen extends StatelessWidget {
                 ]),
                 const SizedBox(height: 20),
                 _SectionTitle('Payments',
-                    trailing: ledger.payments.isEmpty
+                    trailing: ledger.payments.isEmpty && ledger.extras.isEmpty
                         ? null
-                        : '${ledger.payments.length}'),
-                if (ledger.payments.isEmpty && ledger.refunds.isEmpty)
+                        : '${ledger.payments.length + ledger.extras.length}'),
+                if (ledger.payments.isEmpty &&
+                    ledger.extras.isEmpty &&
+                    ledger.refunds.isEmpty)
                   const _Card(children: [
                     Padding(
                       padding: EdgeInsets.all(20),
@@ -139,7 +157,9 @@ class RentBalanceScreen extends StatelessWidget {
                 else
                   _Card(children: [
                     for (final item in _history(ledger))
-                      if (item is PaymentModel)
+                      if (item is PaymentModel && item.isExtra)
+                        _ExtraPaymentRow(payment: item)
+                      else if (item is PaymentModel)
                         _PaymentRow(payment: item, tenant: tenant)
                       else
                         _RefundRow(refund: item as ExpenseModel),
@@ -153,7 +173,7 @@ class RentBalanceScreen extends StatelessWidget {
   static List<Object> _history(TenantLedger ledger) {
     DateTime date(Object item) =>
         item is PaymentModel ? item.paidDate : (item as ExpenseModel).date;
-    return [...ledger.payments, ...ledger.refunds]
+    return [...ledger.payments, ...ledger.extras, ...ledger.refunds]
       ..sort((a, b) => date(b).compareTo(date(a)));
   }
 }
@@ -209,6 +229,11 @@ class _Summary extends StatelessWidget {
               icon: const Icon(CupertinoIcons.plus, size: 18),
               label: const Text('Record payment'),
             ),
+            OutlinedButton.icon(
+              onPressed: () => showExtraPaymentSheet(context, ledger),
+              icon: const Icon(CupertinoIcons.tag, size: 18),
+              label: const Text('Extra payment'),
+            ),
             if (owed > 0)
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
@@ -229,6 +254,8 @@ class _Summary extends StatelessWidget {
           _Figure('Paid', formatMoney(ledger.paid)),
           if (ledger.discounts > 0)
             _Figure('Discounts', formatMoney(ledger.discounts)),
+          if (ledger.extrasReceived > 0)
+            _Figure('Extras received', formatMoney(ledger.extrasReceived)),
           _Figure(
               ledger.tenant.active || ledger.refunded == 0
                   ? 'Deposit held'
@@ -330,19 +357,26 @@ class _MonthRow extends StatelessWidget {
             ]),
           ),
           const SizedBox(width: 8),
-          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text(status,
-                style: TextStyle(
-                    fontSize: 12, fontWeight: FontWeight.w600, color: color)),
-            if (open)
-              TextButton(
-                style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8)),
-                onPressed: onRecord,
-                child: Text('Record ${formatMoney(month.due)}'),
-              ),
-          ]),
+          // Shrinks on small screens with large text instead of overflowing.
+          Flexible(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(status,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+              if (open)
+                TextButton(
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8)),
+                  onPressed: onRecord,
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Record ${formatMoney(month.due)}')),
+                ),
+            ]),
+          ),
         ]),
       ),
     );
@@ -573,6 +607,692 @@ class _RecordPaymentFormState extends State<RecordPaymentForm> {
             lastDate: DateTime.now(),
             onChanged: (date) => setState(() => _date = date),
           ),
+        ]),
+      ],
+    );
+  }
+}
+
+String _monthKey(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}';
+DateTime _monthDate(String key) =>
+    DateTime.tryParse('$key-01') ?? DateTime(2000);
+
+/// Suggested names for extras, after the tenant's own.
+const _extraSuggestions = [
+  'Electricity',
+  'Water',
+  'Internet',
+  'Parking',
+  'Laundry',
+  'Cleaning',
+  'Late fee',
+  'Damage',
+  'Key / card',
+];
+
+/// Rent and monthly extras due in the next three months, soonest first.
+class _UpcomingCard extends StatelessWidget {
+  final TenantLedger ledger;
+  const _UpcomingCard({required this.ledger});
+
+  String _when(UpcomingPayment item) {
+    final today = DateUtils.dateOnly(ledger.now);
+    final days = item.dueDate.difference(today).inDays;
+    final date = _day.format(item.dueDate);
+    if (days < 0) return 'Was due $date';
+    if (days == 0) return 'Due today';
+    if (days == 1) return 'Due tomorrow';
+    return 'Due $date · in $days days';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = ledger.upcoming();
+    if (items.isEmpty) {
+      final ahead = ledger.paidAheadThrough();
+      return _Card(children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(children: [
+            const Icon(CupertinoIcons.checkmark_seal,
+                size: 20, color: AppTheme.successColor),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                  ahead == null
+                      ? 'Nothing due in the next 3 months.'
+                      : 'Rent paid through ${_monthName.format(_monthDate(ahead))}.',
+                  style: const TextStyle(color: AppTheme.textColor)),
+            ),
+          ]),
+        ),
+      ]);
+    }
+    final today = DateUtils.dateOnly(ledger.now);
+    final total = items.fold(0.0, (sum, item) => sum + item.amount);
+    return _Card(children: [
+      for (final item in items)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+          child: Row(children: [
+            CircleAvatar(
+              radius: 16,
+              backgroundColor: (item.isRent
+                      ? AppTheme.primaryColor
+                      : AppTheme.secondaryColor)
+                  .withValues(alpha: .1),
+              child: Icon(
+                  item.isRent ? CupertinoIcons.house : CupertinoIcons.tag,
+                  size: 15,
+                  color: item.isRent
+                      ? AppTheme.primaryColor
+                      : AppTheme.secondaryColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        '${item.label} · ${DateFormat('MMMM').format(_monthDate(item.month))}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.textColor)),
+                    const SizedBox(height: 2),
+                    Text(
+                        item.isRent
+                            ? _when(item)
+                            : '${_when(item)} · monthly extra',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: item.dueDate.isBefore(today)
+                                ? AppTheme.errorColor
+                                : AppTheme.secondaryTextColor)),
+                  ]),
+            ),
+            const SizedBox(width: 8),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(formatMoney(item.amount),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, color: AppTheme.textColor)),
+              TextButton(
+                style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    textStyle: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.none)),
+                onPressed: () => item.isRent
+                    ? showRecordPaymentSheet(context, ledger, month: item.month)
+                    : showExtraPaymentSheet(context, ledger,
+                        label: item.extra!.label,
+                        amount: item.amount,
+                        month: item.month),
+                child: const Text('Record'),
+              ),
+            ]),
+          ]),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        child: Row(children: [
+          const Expanded(
+            child: Text('Total coming up',
+                style: TextStyle(
+                    fontSize: 13, color: AppTheme.secondaryTextColor)),
+          ),
+          Text(formatMoney(total),
+              style: const TextStyle(
+                  fontWeight: FontWeight.w700, color: AppTheme.textColor)),
+        ]),
+      ),
+    ]);
+  }
+}
+
+/// The tenant's regular monthly extras, with add, edit and stop.
+class _ExtrasCard extends StatelessWidget {
+  final TenantLedger ledger;
+  const _ExtrasCard({required this.ledger});
+
+  TenantModel get tenant => ledger.tenant;
+
+  void _save(BuildContext context, List<MonthlyExtra> extras) => context
+      .read<ManagementBloc>()
+      .add(UpdateTenant(tenant.copyWith(monthlyExtras: extras)));
+
+  Future<void> _stop(BuildContext context, MonthlyExtra extra) async {
+    final thisMonth = _monthKey(ledger.now);
+    // Not started yet: nothing to keep, so it is simply removed.
+    final remove = extra.fromMonth.compareTo(thisMonth) > 0;
+    final next = DateFormat('MMMM')
+        .format(DateTime(ledger.now.year, ledger.now.month + 1));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(remove ? 'Remove ${extra.label}?' : 'Stop ${extra.label}?'),
+        content: Text(remove
+            ? 'It has not started yet, so it will be removed.'
+            : '${extra.label} is still expected this month, and no longer '
+                'from $next. Payments already received are kept.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(remove ? 'Remove' : 'Stop')),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    _save(context, [
+      for (final e in tenant.monthlyExtras)
+        if (e.id != extra.id)
+          e
+        else if (!remove)
+          e.copyWith(untilMonth: thisMonth),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final thisMonth = _monthKey(ledger.now);
+    String month(String key) => DateFormat('MMM yyyy').format(_monthDate(key));
+    final extras = [...tenant.monthlyExtras]
+      ..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    return _Card(children: [
+      if (extras.isEmpty)
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+          child: Text(
+              'Regular amounts collected every month besides rent, like '
+              'parking or internet. They show in Upcoming each month.',
+              style:
+                  TextStyle(fontSize: 13, color: AppTheme.secondaryTextColor)),
+        ),
+      for (final extra in extras)
+        Builder(builder: (context) {
+          final ended = extra.untilMonth != null &&
+              extra.untilMonth!.compareTo(thisMonth) < 0;
+          final starts = extra.fromMonth.compareTo(thisMonth) > 0;
+          return ListTile(
+            contentPadding: const EdgeInsets.only(left: 16, right: 4),
+            leading: CircleAvatar(
+              radius: 16,
+              backgroundColor: AppTheme.secondaryColor.withValues(alpha: .1),
+              child: Icon(CupertinoIcons.repeat,
+                  size: 15,
+                  color: ended
+                      ? AppTheme.secondaryTextColor
+                      : AppTheme.secondaryColor),
+            ),
+            title: Text(extra.label,
+                style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: ended
+                        ? AppTheme.secondaryTextColor
+                        : AppTheme.textColor)),
+            subtitle: Text([
+              '${formatMoney(extra.amount)} a month',
+              if (ended)
+                'ended ${month(extra.untilMonth!)}'
+              else if (starts)
+                'starts ${month(extra.fromMonth)}'
+              else if (extra.untilMonth != null)
+                'last month ${month(extra.untilMonth!)}'
+              else
+                'since ${month(extra.fromMonth)}',
+            ].join(' · ')),
+            trailing: tenant.active
+                ? PopupMenuButton<String>(
+                    tooltip: 'Actions for ${extra.label}',
+                    icon:
+                        const Icon(CupertinoIcons.ellipsis_vertical, size: 18),
+                    onSelected: (action) => action == 'edit'
+                        ? showMonthlyExtraSheet(context, ledger, extra: extra)
+                        : _stop(context, extra),
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      if (!ended)
+                        PopupMenuItem(
+                            value: 'stop',
+                            child: Text(starts ? 'Remove' : 'Stop')),
+                    ],
+                  )
+                : null,
+          );
+        }),
+      if (tenant.active)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                  textStyle: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      decoration: TextDecoration.none)),
+              onPressed: () => showMonthlyExtraSheet(context, ledger),
+              icon: const Icon(CupertinoIcons.add, size: 18),
+              label: const Text('Add monthly extra'),
+            ),
+          ),
+        ),
+    ]);
+  }
+}
+
+class _ExtraPaymentRow extends StatelessWidget {
+  final PaymentModel payment;
+  const _ExtraPaymentRow({required this.payment});
+
+  Future<void> _delete(BuildContext context) async {
+    final bloc = context.read<ManagementBloc>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this extra payment?'),
+        content: Text('${payment.label} · ${formatMoney(payment.amount)} '
+            'received ${_day.format(payment.paidDate)} will be removed.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              style:
+                  FilledButton.styleFrom(backgroundColor: AppTheme.errorColor),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true || payment.paymentId == null) return;
+    bloc.add(DeletePayment(payment.paymentId!));
+    messenger
+        ?.showSnackBar(const SnackBar(content: Text('Extra payment deleted.')));
+  }
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        contentPadding: const EdgeInsets.only(left: 16, right: 4),
+        leading: CircleAvatar(
+          radius: 16,
+          backgroundColor: AppTheme.secondaryColor.withValues(alpha: .1),
+          child: const Icon(CupertinoIcons.tag,
+              size: 15, color: AppTheme.secondaryColor),
+        ),
+        title: Text(formatMoney(payment.amount),
+            style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text('${payment.label} · for '
+            '${DateFormat('MMMM').format(_monthDate(payment.paymentMonth))}'),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text(_day.format(payment.paidDate),
+              style: const TextStyle(
+                  fontSize: 12, color: AppTheme.secondaryTextColor)),
+          PopupMenuButton<String>(
+            tooltip: 'Actions for this extra payment',
+            icon: const Icon(CupertinoIcons.ellipsis_vertical, size: 18),
+            onSelected: (_) => _delete(context),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                  value: 'delete',
+                  child: Text('Delete',
+                      style: TextStyle(color: AppTheme.errorColor))),
+            ],
+          ),
+        ]),
+      );
+}
+
+/// Name suggestions for an extra: the tenant's monthly extras, labels used
+/// before, then common ones, without repeats.
+List<String> _labelChoices(TenantLedger ledger) {
+  final seen = <String>{};
+  return [
+    for (final label in [
+      ...ledger.tenant.monthlyExtras.map((e) => e.label),
+      ...ledger.extras.map((p) => p.label),
+      ..._extraSuggestions,
+    ])
+      if (seen.add(label.toLowerCase())) label,
+  ].take(10).toList();
+}
+
+class _LabelField extends StatelessWidget {
+  final TextEditingController controller;
+  final List<String> choices;
+  final ValueChanged<String> onPicked;
+  final VoidCallback onChanged;
+  const _LabelField(
+      {required this.controller,
+      required this.choices,
+      required this.onPicked,
+      required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        TextField(
+          controller: controller,
+          textCapitalization: TextCapitalization.sentences,
+          maxLength: 40,
+          onChanged: (_) => onChanged(),
+          decoration: const InputDecoration(
+              labelText: 'What it is for', hintText: 'e.g. Parking'),
+        ),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final label in choices)
+            ChoiceChip(
+              label: Text(label),
+              selected:
+                  controller.text.trim().toLowerCase() == label.toLowerCase(),
+              onSelected: (_) => onPicked(label),
+            ),
+        ]),
+      ]);
+}
+
+String _plain(double v) =>
+    v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+/// Record money received for something other than rent.
+void showExtraPaymentSheet(BuildContext context, TenantLedger ledger,
+    {String? label, double? amount, String? month}) {
+  final bloc = context.read<ManagementBloc>();
+  showFormSheet<void>(
+      context,
+      (_) => BlocProvider.value(
+          value: bloc,
+          child: ExtraPaymentForm(
+              ledger: ledger,
+              initialLabel: label,
+              initialAmount: amount,
+              initialMonth: month)));
+}
+
+/// The extra-payment form. Public for tests.
+class ExtraPaymentForm extends StatefulWidget {
+  final TenantLedger ledger;
+  final String? initialLabel;
+  final double? initialAmount;
+  final String? initialMonth;
+  const ExtraPaymentForm(
+      {super.key,
+      required this.ledger,
+      this.initialLabel,
+      this.initialAmount,
+      this.initialMonth});
+
+  @override
+  State<ExtraPaymentForm> createState() => _ExtraPaymentFormState();
+}
+
+class _ExtraPaymentFormState extends State<ExtraPaymentForm> {
+  TenantLedger get _ledger => widget.ledger;
+  late final _label = TextEditingController(text: widget.initialLabel ?? '');
+  late final _amount = TextEditingController(
+      text: widget.initialAmount == null ? '' : _plain(widget.initialAmount!));
+  late String _month = widget.initialMonth ?? _monthKey(_ledger.now);
+  DateTime _date = DateUtils.dateOnly(DateTime.now());
+  String? _error;
+
+  late final List<String> _months = {
+    _monthKey(DateTime(_ledger.now.year, _ledger.now.month - 1)),
+    _monthKey(_ledger.now),
+    _monthKey(DateTime(_ledger.now.year, _ledger.now.month + 1)),
+    if (widget.initialMonth != null) widget.initialMonth!,
+  }.toList()
+    ..sort();
+
+  @override
+  void dispose() {
+    _label.dispose();
+    _amount.dispose();
+    super.dispose();
+  }
+
+  void _pick(String label) => setState(() {
+        _label.text = label;
+        _error = null;
+        // A monthly extra fills in what is still expected for the month.
+        final extra = _ledger.tenant.monthlyExtras
+            .where((e) => e.label.toLowerCase() == label.toLowerCase())
+            .firstOrNull;
+        if (extra != null && _amount.text.trim().isEmpty) {
+          final left = extra.amount - _ledger.extraReceived(label, _month);
+          if (left > 0) _amount.text = _plain(left);
+        }
+      });
+
+  void _save() {
+    final label = _label.text.trim();
+    final amount = parseMoney(_amount.text);
+    if (label.isEmpty) {
+      setState(() => _error = 'Say what the payment is for.');
+      return;
+    }
+    if (label.toLowerCase() == 'rent') {
+      setState(() => _error = 'Use Record payment for rent.');
+      return;
+    }
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Enter the amount received.');
+      return;
+    }
+    context.read<ManagementBloc>().add(AddPayment(PaymentModel(
+          tenantId: _ledger.tenant.tenantId!,
+          amount: amount,
+          paymentMonth: _month,
+          paidDate: _date,
+          label: label,
+        )));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    Navigator.pop(context);
+    messenger?.showSnackBar(
+        SnackBar(content: Text('$label · ${formatMoney(amount)} recorded.')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final amount = parseMoney(_amount.text) ?? 0;
+    final label = _label.text.trim();
+    return FormSheet(
+      title: 'Extra payment',
+      subtitle: _ledger.tenant.tenantName,
+      summary: label.isEmpty || amount <= 0
+          ? null
+          : '$label · ${formatMoney(amount)} for '
+              '${DateFormat('MMMM').format(_monthDate(_month))}. '
+              'Not counted as rent.',
+      error: _error,
+      actionLabel: 'Record extra payment',
+      onAction: _save,
+      children: [
+        FormSection(
+            title: 'For',
+            hint: 'Anything besides rent, e.g. electricity or a late fee.',
+            children: [
+              _LabelField(
+                  controller: _label,
+                  choices: _labelChoices(_ledger),
+                  onPicked: _pick,
+                  onChanged: () => setState(() => _error = null)),
+            ]),
+        FormSection(title: 'Amount', children: [
+          MoneyField(
+              controller: _amount,
+              label: 'Amount received',
+              onChanged: (_) => setState(() => _error = null)),
+        ]),
+        FormSection(title: 'Month', children: [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final m in _months)
+              ChoiceChip(
+                label: Text(DateFormat('MMM yyyy').format(_monthDate(m))),
+                selected: m == _month,
+                onSelected: (_) => setState(() => _month = m),
+              ),
+          ]),
+        ]),
+        FormSection(title: 'When', children: [
+          QuickDateField(
+            label: 'Received on',
+            value: _date,
+            shortcuts: const {0: 'Today', -1: 'Yesterday'},
+            firstDate: DateTime(2020),
+            lastDate: DateTime.now(),
+            onChanged: (date) => setState(() => _date = date),
+          ),
+        ]),
+      ],
+    );
+  }
+}
+
+/// Add or edit a regular monthly extra on the tenant.
+void showMonthlyExtraSheet(BuildContext context, TenantLedger ledger,
+    {MonthlyExtra? extra}) {
+  final bloc = context.read<ManagementBloc>();
+  showFormSheet<void>(
+      context,
+      (_) => BlocProvider.value(
+          value: bloc, child: MonthlyExtraForm(ledger: ledger, extra: extra)));
+}
+
+/// The monthly-extra form. Public for tests.
+class MonthlyExtraForm extends StatefulWidget {
+  final TenantLedger ledger;
+  final MonthlyExtra? extra;
+  const MonthlyExtraForm({super.key, required this.ledger, this.extra});
+
+  @override
+  State<MonthlyExtraForm> createState() => _MonthlyExtraFormState();
+}
+
+class _MonthlyExtraFormState extends State<MonthlyExtraForm> {
+  TenantLedger get _ledger => widget.ledger;
+  late final _label = TextEditingController(text: widget.extra?.label ?? '');
+  late final _amount = TextEditingController(
+      text: widget.extra == null ? '' : _plain(widget.extra!.amount));
+  late String _from = widget.extra?.fromMonth ?? _monthKey(_ledger.now);
+  String? _error;
+
+  late final List<String> _starts = {
+    _monthKey(_ledger.now),
+    _monthKey(DateTime(_ledger.now.year, _ledger.now.month + 1)),
+    if (widget.extra != null) widget.extra!.fromMonth,
+  }.toList()
+    ..sort();
+
+  @override
+  void dispose() {
+    _label.dispose();
+    _amount.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final label = _label.text.trim();
+    final amount = parseMoney(_amount.text);
+    if (label.isEmpty) {
+      setState(() => _error = 'Give the extra a name, e.g. Parking.');
+      return;
+    }
+    if (label.toLowerCase() == 'rent') {
+      setState(() => _error = 'Rent is already collected every month.');
+      return;
+    }
+    final tenant = _ledger.tenant;
+    final thisMonth = _monthKey(_ledger.now);
+    if (tenant.monthlyExtras.any((e) =>
+        e.id != widget.extra?.id &&
+        e.label.toLowerCase() == label.toLowerCase() &&
+        (e.untilMonth == null || e.untilMonth!.compareTo(thisMonth) >= 0))) {
+      setState(() => _error = '$label is already a monthly extra.');
+      return;
+    }
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Enter the monthly amount.');
+      return;
+    }
+    final saved = widget.extra
+            ?.copyWith(label: label, amount: amount, fromMonth: _from) ??
+        MonthlyExtra(
+            id: const Uuid().v4(),
+            label: label,
+            amount: amount,
+            fromMonth: _from);
+    context.read<ManagementBloc>().add(UpdateTenant(tenant.copyWith(
+          monthlyExtras: [
+            for (final e in tenant.monthlyExtras)
+              if (e.id != saved.id) e,
+            saved,
+          ],
+        )));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    Navigator.pop(context);
+    messenger?.showSnackBar(SnackBar(
+        content: Text(widget.extra == null
+            ? '$label added: ${formatMoney(amount)} a month.'
+            : '$label updated.')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final amount = parseMoney(_amount.text) ?? 0;
+    final label = _label.text.trim();
+    return FormSheet(
+      title: widget.extra == null ? 'Add monthly extra' : 'Edit monthly extra',
+      subtitle: _ledger.tenant.tenantName,
+      summary: label.isEmpty || amount <= 0
+          ? null
+          : '$label · ${formatMoney(amount)} every month from '
+              '${DateFormat('MMMM').format(_monthDate(_from))}, due with rent.',
+      error: _error,
+      actionLabel: widget.extra == null ? 'Add extra' : 'Save changes',
+      onAction: _save,
+      children: [
+        FormSection(
+            title: 'For',
+            hint: 'Shown in Upcoming each month. Never counted as owed.',
+            children: [
+              _LabelField(
+                  controller: _label,
+                  choices: [
+                    for (final l in _extraSuggestions.take(6))
+                      if (!_ledger.tenant.monthlyExtras.any((e) =>
+                          e.id != widget.extra?.id &&
+                          e.label.toLowerCase() == l.toLowerCase()))
+                        l
+                  ],
+                  onPicked: (l) => setState(() {
+                        _label.text = l;
+                        _error = null;
+                      }),
+                  onChanged: () => setState(() => _error = null)),
+            ]),
+        FormSection(title: 'Amount', children: [
+          MoneyField(
+              controller: _amount,
+              label: 'Every month',
+              onChanged: (_) => setState(() => _error = null)),
+        ]),
+        FormSection(title: 'Starts', children: [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final m in _starts)
+              ChoiceChip(
+                label: Text(DateFormat('MMMM yyyy').format(_monthDate(m))),
+                selected: m == _from,
+                onSelected: (_) => setState(() => _from = m),
+              ),
+          ]),
         ]),
       ],
     );

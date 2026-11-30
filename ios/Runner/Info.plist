@@ -49,6 +49,7 @@
 	<array>
 		<string>googlegmail</string>
 		<string>googlechrome</string>
+		<string>googlesheets</string>
 		<string>https</string>
 	</array>
 	<key>CFBundleURLTypes</key>

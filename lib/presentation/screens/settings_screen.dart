@@ -44,9 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openSheet(String sheetId) async {
-    final opened = await launchUrl(
-        Uri.https('docs.google.com', '/spreadsheets/d/$sheetId/edit'),
-        mode: LaunchMode.externalApplication);
+    final opened = await openGoogleSheet(sheetId);
     if (!opened && mounted) _say('Could not open Google Sheets.');
   }
 
@@ -297,4 +295,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }),
     );
   }
+}
+
+/// Opens the spreadsheet in the Google Sheets app when it is installed,
+/// otherwise in the browser. Each attempt is tried in turn because a
+/// platform may refuse a launch mode it does not support.
+@visibleForTesting
+Future<bool> openGoogleSheet(String sheetId,
+    {Future<bool> Function(Uri url, LaunchMode mode)? launch,
+    TargetPlatform? platform,
+    bool? isWeb}) async {
+  final open = launch ?? (url, mode) => launchUrl(url, mode: mode);
+  final web = Uri.https('docs.google.com', '/spreadsheets/d/$sheetId/edit');
+  Future<bool> attempt(Uri url, LaunchMode mode) async {
+    try {
+      return await open(url, mode);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  if (isWeb ?? kIsWeb) {
+    // A new tab; phones hand Sheets links to the app when it is installed.
+    return attempt(web, LaunchMode.externalApplication);
+  }
+  final os = platform ?? defaultTargetPlatform;
+  if (os == TargetPlatform.android || os == TargetPlatform.iOS) {
+    // The Sheets app claims docs.google.com/spreadsheets links. This mode
+    // opens only a non-browser app, and reports false when there is none.
+    if (await attempt(web, LaunchMode.externalNonBrowserApplication)) {
+      return true;
+    }
+    if (os == TargetPlatform.iOS &&
+        await attempt(
+            Uri.parse('googlesheets://docs.google.com/spreadsheets/d/'
+                '$sheetId/edit'),
+            LaunchMode.externalApplication)) {
+      return true;
+    }
+  }
+  return attempt(web, LaunchMode.externalApplication);
 }

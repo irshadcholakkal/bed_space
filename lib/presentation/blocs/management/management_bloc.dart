@@ -40,6 +40,7 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
     on<CheckoutTenant>(_onCheckoutTenant);
 
     on<AddPayment>(_onAddPayment);
+    on<DeletePayment>(_onDeletePayment);
 
     on<AddExpense>(_onAddExpense);
     on<DeleteExpense>(_onDeleteExpense);
@@ -398,6 +399,17 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
       await _repository.addPayment(event.payment);
     } catch (e) {
       emit(_currentState.copyWith(error: e.toString(), isLoading: false));
+    }
+  }
+
+  Future<void> _onDeletePayment(
+    DeletePayment event,
+    Emitter<ManagementState> emit,
+  ) async {
+    try {
+      await _repository.deletePayment(event.paymentId);
+    } catch (e) {
+      emit(_currentState.copyWith(error: e.toString()));
     }
   }
 

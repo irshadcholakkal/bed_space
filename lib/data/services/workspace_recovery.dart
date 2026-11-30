@@ -33,8 +33,8 @@ class WorkspaceRecovery {
         'room_id building_id room_number total_capacity lower_beds_count upper_beds_count lower_bed_rent upper_bed_rent utility_cost_monthly monthly_rent parent_room_id available media_json room_type',
     'Beds': 'bed_id room_id bed_type status',
     'Tenants':
-        'tenant_id tenant_name phone building_id room_id bed_id rent_amount advance_amount joining_date rent_due_day active checkout_date monthly_discount',
-    'Payments': 'payment_id tenant_id amount payment_month paid_date discount',
+        'tenant_id tenant_name phone building_id room_id bed_id rent_amount advance_amount joining_date rent_due_day active checkout_date monthly_discount monthly_extras',
+    'Payments': 'payment_id tenant_id amount payment_month paid_date discount label',
     'Expenses': 'id room_id expense_type amount date description tenant_id',
     'Bookings':
         'booking_id tenant_name phone building_id room_id bed_id move_in_date rent_amount advance_amount rent_paid payment_date rent_due_day status refund_amount',
