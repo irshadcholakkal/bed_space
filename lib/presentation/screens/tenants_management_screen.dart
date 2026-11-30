@@ -240,8 +240,8 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
                     SliverPadding(
                       padding: EdgeInsets.fromLTRB(side, 8, side, 0),
                       sliver: SliverToBoxAdapter(
-                        child: _header(
-                            rows, counts, visible.length, searched.length),
+                        child: _header(rows, counts, visible.length,
+                            searched.length, state.tenants.length),
                       ),
                     ),
                     if (visible.isEmpty)
@@ -268,12 +268,12 @@ class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
     );
   }
 
-  Widget _header(
-      List<_TenantRow> all, Map<_Filter, int> counts, int shown, int searched) {
+  Widget _header(List<_TenantRow> all, Map<_Filter, int> counts, int shown,
+      int searched, int total) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Summary(rows: all),
+        _Summary(rows: all, total: total),
         const SizedBox(height: 14),
         TextField(
           controller: _search,
@@ -488,7 +488,10 @@ class _TenantRow {
 
 class _Summary extends StatelessWidget {
   final List<_TenantRow> rows;
-  const _Summary({required this.rows});
+
+  /// Every tenant on record, including those who checked out.
+  final int total;
+  const _Summary({required this.rows, required this.total});
 
   @override
   Widget build(BuildContext context) {
@@ -531,7 +534,23 @@ class _Summary extends StatelessWidget {
 
     return IntrinsicHeight(
       child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        tile(child: figure('${rows.length}', 'Active', _ink)),
+        tile(
+          child: Column(
+            key: const ValueKey('tenant-counts'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              figure('${rows.length}', 'Active', _ink),
+              const Spacer(),
+              const SizedBox(height: 6),
+              Text('$total total',
+                  key: const ValueKey('tenants-total'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: _ink, fontSize: 12, fontWeight: FontWeight.w600)),
+            ],
+          ),
+        ),
         const SizedBox(width: 10),
         tile(
           flex: 2,

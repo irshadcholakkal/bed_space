@@ -96,6 +96,13 @@ void main() {
       await pump(tester, size);
       expect(tester.takeException(), isNull);
       expect(find.text('Old Tenant'), findsNothing);
+      // 3 living here now; 4 on record including the one who checked out.
+      final counts = find.byKey(const ValueKey('tenant-counts'));
+      expect(find.descendant(of: counts, matching: find.text('3')),
+          findsOneWidget);
+      expect(find.descendant(of: counts, matching: find.text('Active')),
+          findsOneWidget);
+      expect(find.text('4 total'), findsOneWidget);
       expect(find.text('Paid this month'), findsOneWidget);
       expect(find.textContaining('Leaves'), findsOneWidget);
 
