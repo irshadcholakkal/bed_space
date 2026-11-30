@@ -11,7 +11,12 @@ export async function database(path: string, options: RequestInit = {}) {
     headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
       Prefer: 'return=representation', ...options.headers },
   });
-  if (!response.ok) throw new Error('Billing database request failed');
+  if (!response.ok) {
+    // Logged for the function logs; callers show a general message.
+    const detail = (await response.text().catch(() => '')).slice(0, 300);
+    console.error(`Database request failed (${response.status}) ${path.split('?')[0]}: ${detail}`);
+    throw new Error(`Database request failed (${response.status})`);
+  }
   const text = await response.text();
   return text ? JSON.parse(text) : null;
 }

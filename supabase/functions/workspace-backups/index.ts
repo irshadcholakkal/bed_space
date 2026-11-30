@@ -228,6 +228,9 @@ Deno.serve(async (request) => {
         last_backup_at: null,
         last_file_id: null,
         last_error: null,
+        // Unused since backups read the shared Google vault. Set so a
+        // database that still requires the old column accepts the row.
+        encrypted_refresh_token: "",
       };
       await database("workspace_backups?on_conflict=owner_id", {
         method: "POST",
@@ -261,6 +264,8 @@ Deno.serve(async (request) => {
     if (error instanceof RecoveryError) {
       return reply({ error: error.message }, 422);
     }
+    // Details go to the function logs only (Supabase > Edge Functions > Logs).
+    console.error("workspace-backups failed", error);
     return reply(
       { error: "Workspace data is temporarily unavailable." },
       503,
