@@ -4,9 +4,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
 import '../../data/models/bed_model.dart';
+import '../../data/models/billing_snapshot.dart';
+import '../../data/models/building_model.dart';
 import '../../data/models/room_model.dart';
 import '../../data/models/tenant_model.dart';
 import '../blocs/management/management_bloc.dart';
+import '../screens/rooms_screen.dart' show naturalCompare;
 import '../theme/app_theme.dart';
 import 'form_sheet.dart';
 
@@ -33,7 +36,23 @@ void showAddTenantForm(
               rent: rent)));
 }
 
+String _ordinal(int day) {
+  if (day >= 11 && day <= 13) return '${day}th';
+  return switch (day % 10) {
+    1 => '${day}st',
+    2 => '${day}nd',
+    3 => '${day}rd',
+    _ => '${day}th',
+  };
+}
+
+String _amountText(double value) => value == value.roundToDouble()
+    ? value.toStringAsFixed(0)
+    : value.toStringAsFixed(2);
+
 /// The add-tenant form. Public for tests.
+///
+/// Order follows how owners think about it: which bed, who, how much, when.
 class AddTenantForm extends StatefulWidget {
   final String? buildingId;
   final String? roomId;
@@ -49,102 +68,117 @@ class AddTenantForm extends StatefulWidget {
 class _AddTenantFormState extends State<AddTenantForm> {
   final _name = TextEditingController();
   final _phone = TextEditingController();
-  late final _rent =
-      TextEditingController(text: widget.rent?.toStringAsFixed(0) ?? '');
+  late final _rent = TextEditingController(
+      text: widget.rent == null ? '' : _amountText(widget.rent!));
   final _advance = TextEditingController();
+  final _firstRent = TextEditingController();
   late String? _buildingId = widget.buildingId;
   late String? _roomId = widget.roomId;
   late String? _bedId = widget.bedId;
   DateTime _joining = DateUtils.dateOnly(DateTime.now());
   late int _dueDay = _joining.day;
+  bool _paidNow = false;
+
+  /// The owner edited the first-payment amount, so stop suggesting one.
+  bool _firstRentEdited = false;
   String? _error;
 
   @override
   void dispose() {
-    for (final controller in [_name, _phone, _rent, _advance]) {
+    for (final controller in [_name, _phone, _rent, _advance, _firstRent]) {
       controller.dispose();
     }
     super.dispose();
   }
 
-  String _bedLabel(RoomModel room, BedModel bed, List<BedModel> roomBeds) {
-    if (room.isWholeUnit) return room.roomType.label;
-    final number = roomBeds
-            .where((other) => other.bedType == bed.bedType)
-            .toList()
-            .indexOf(bed) +
-        1;
-    return '${bed.bedType == BedType.lower ? 'Lower' : 'Upper'} bed $number';
+  void _clearError() {
+    if (_error != null) setState(() => _error = null);
   }
 
-  double _rentFor(RoomModel room, BedModel bed) =>
-      bed.bedType == BedType.lower ? room.lowerBedRent : room.upperBedRent;
-
-  String _ordinal(int day) {
-    if (day >= 11 && day <= 13) return '${day}th';
-    return switch (day % 10) {
-      1 => '${day}st',
-      2 => '${day}nd',
-      3 => '${day}rd',
-      _ => '${day}th',
-    };
+  /// Rent owed for the move-in month (prorated when they join mid-month).
+  double? _firstMonthRent() {
+    final rent = parseMoney(_rent.text);
+    if (rent == null || rent <= 0) return null;
+    final value = BillingSnapshot.rentForMonth(
+        TenantModel(
+            tenantName: '',
+            phone: '',
+            buildingId: '',
+            roomId: '',
+            bedId: '',
+            rentAmount: rent,
+            advanceAmount: 0,
+            joiningDate: _joining,
+            rentDueDay: _dueDay,
+            active: true),
+        DateTime(_joining.year, _joining.month));
+    return (value * 100).roundToDouble() / 100;
   }
 
-  Future<void> _pickDate() async {
-    final date = await showDatePicker(
-        context: context,
-        initialDate: _joining,
-        firstDate: DateTime(2020),
-        lastDate: DateTime.now().add(const Duration(days: 180)));
-    if (date != null) {
-      setState(() {
-        _joining = date;
-        _dueDay = date.day;
+  void _suggestFirstRent() {
+    if (_firstRentEdited) return;
+    final amount = _firstMonthRent();
+    _firstRent.text = amount == null ? '' : _amountText(amount);
+  }
+
+  void _chooseBed(RoomModel room, BedModel bed) => setState(() {
+        _buildingId = room.buildingId;
+        _roomId = room.roomId;
+        _bedId = bed.bedId;
+        _rent.text = _amountText(_rentFor(room, bed));
+        _suggestFirstRent();
+        _error = null;
       });
-    }
-  }
 
   void _save() {
-    if (_name.text.trim().isEmpty) {
-      setState(() => _error = "Enter the tenant's name.");
-      return;
-    }
-    if (_buildingId == null || _roomId == null || _bedId == null) {
-      setState(() => _error = 'Choose the bed or unit they will rent.');
-      return;
-    }
+    String? problem;
     final rent = parseMoney(_rent.text);
-    if (rent == null || rent == 0) {
-      setState(() => _error = 'Enter the monthly rent.');
-      return;
-    }
     final advance =
         _advance.text.trim().isEmpty ? 0.0 : parseMoney(_advance.text);
-    if (advance == null) {
-      setState(
-          () => _error = 'Enter a valid advance amount, or leave it empty.');
+    final firstRent = _paidNow ? parseMoney(_firstRent.text) : 0.0;
+    final digits = _phone.text.replaceAll(RegExp(r'\D'), '');
+    if (_bedId == null || _roomId == null || _buildingId == null) {
+      problem = 'Choose the bed or unit they will rent.';
+    } else if (_name.text.trim().isEmpty) {
+      problem = "Enter the tenant's name.";
+    } else if (_phone.text.trim().isNotEmpty && digits.length < 7) {
+      problem = 'Check the phone number, or leave it empty.';
+    } else if (rent == null || rent == 0) {
+      problem = 'Enter the monthly rent.';
+    } else if (advance == null) {
+      problem = 'Enter a valid deposit amount, or leave it empty.';
+    } else if (firstRent == null || (_paidNow && firstRent == 0)) {
+      problem = 'Enter the rent received now, or switch it off.';
+    }
+    if (problem != null) {
+      setState(() => _error = problem);
       return;
     }
-    context.read<ManagementBloc>().add(AddTenant(TenantModel(
+    context.read<ManagementBloc>().add(AddTenant(
+        TenantModel(
           tenantName: _name.text.trim(),
           phone: _phone.text.trim(),
           buildingId: _buildingId!,
           roomId: _roomId!,
           bedId: _bedId!,
-          rentAmount: rent,
-          advanceAmount: advance,
+          rentAmount: rent!,
+          advanceAmount: advance!,
           joiningDate: _joining,
           rentDueDay: _dueDay,
           active: true,
-        )));
+        ),
+        firstRent: firstRent!));
+    final messenger = ScaffoldMessenger.maybeOf(context);
     Navigator.pop(context);
+    messenger
+        ?.showSnackBar(SnackBar(content: Text('${_name.text.trim()} added.')));
   }
 
   @override
   Widget build(BuildContext context) =>
       BlocBuilder<ManagementBloc, ManagementState>(builder: (context, state) {
         final data = state is ManagementLoaded ? state : null;
-        final buildings = data?.buildings ?? const [];
+        final buildings = data?.buildings ?? const <BuildingModel>[];
         final rooms = data?.rooms ?? <RoomModel>[];
         final beds = data?.beds ?? <BedModel>[];
         final occupied = {
@@ -161,187 +195,342 @@ class _AddTenantFormState extends State<AddTenantForm> {
         if (_buildingId == null && buildings.length == 1) {
           _buildingId = buildings.first.buildingId;
         }
-        final roomChoices = rooms
-            .where((room) =>
-                !room.isFlat &&
-                room.buildingId == _buildingId &&
-                room.isAvailable(rooms) &&
-                (room.roomId == _roomId || bedsOf(room.roomId).any(free)))
-            .toList();
         final room =
             rooms.where((value) => value.roomId == _roomId).firstOrNull;
-        final roomBeds = bedsOf(_roomId);
-        final freeBeds = roomBeds.where(free).toList();
         final bed = beds.where((value) => value.bedId == _bedId).firstOrNull;
+        final building = buildings
+            .where((value) => value.buildingId == room?.buildingId)
+            .firstOrNull;
         final rent = parseMoney(_rent.text);
+        final chosen = room != null && bed != null;
 
-        final summary = bed == null || room == null
+        final summary = !chosen
             ? null
-            : '${_bedLabel(room, bed, roomBeds)} in ${room.displayName(rooms)} · '
-                'moves in ${DateFormat('d MMM yyyy').format(_joining)}'
-                '${rent == null ? '' : ' · ${formatMoney(rent)} due on the ${_ordinal(_dueDay)}'}';
+            : '${_name.text.trim().isEmpty ? 'New tenant' : _name.text.trim()} → '
+                '${_bedLabel(room, bed, bedsOf(room.roomId))}, ${room.displayName(rooms)}'
+                ' · from ${DateFormat('d MMM').format(_joining)}'
+                '${rent == null || rent == 0 ? '' : ' · ${formatMoney(rent)}/month, due on the ${_ordinal(_dueDay)}'}';
 
         return FormSheet(
           title: 'Add tenant',
-          subtitle: 'Move someone into a free bed or unit.',
+          subtitle: 'Choose a free bed, then fill in their details.',
           summary: summary,
           error: _error,
           actionLabel: 'Add tenant',
           onAction: _save,
           children: [
-            FormSection(title: 'Tenant', children: [
+            FormSection(
+              title: '1 · Bed',
+              children: [
+                if (chosen)
+                  _ChosenBed(
+                    title: _bedLabel(room, bed, bedsOf(room.roomId)),
+                    place: [
+                      room.displayName(rooms),
+                      if (building != null) building.buildingName,
+                    ].join(' · '),
+                    price: formatMoney(_rentFor(room, bed)),
+                    onChange: () => setState(() {
+                      _roomId = null;
+                      _bedId = null;
+                    }),
+                  )
+                else
+                  ..._bedPicker(buildings, rooms, bedsOf, free),
+              ],
+            ),
+            FormSection(title: '2 · Tenant', children: [
               TextField(
                 controller: _name,
                 textCapitalization: TextCapitalization.words,
+                textInputAction: TextInputAction.next,
                 onChanged: (_) => setState(() => _error = null),
                 decoration: const InputDecoration(
-                    labelText: 'Tenant Name',
+                    labelText: 'Full name',
                     prefixIcon: Icon(CupertinoIcons.person)),
               ),
               TextField(
                 controller: _phone,
                 keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => _clearError(),
                 decoration: const InputDecoration(
-                    labelText: 'Phone Number',
-                    hintText: '+971…',
+                    labelText: 'Phone (WhatsApp)',
+                    hintText: '+971 50 123 4567',
+                    helperText: 'Optional · used for reminders and receipts',
                     prefixIcon: Icon(CupertinoIcons.phone)),
               ),
             ]),
-            FormSection(title: 'Bed', children: [
-              DropdownButtonFormField<String>(
-                key: ValueKey('building/$_buildingId'),
-                initialValue: _buildingId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                    labelText: 'Building',
-                    prefixIcon: Icon(CupertinoIcons.building_2_fill)),
-                items: [
-                  for (final building in buildings)
-                    DropdownMenuItem<String>(
-                        value: building.buildingId,
-                        child: Text(building.buildingName))
-                ],
-                onChanged: (value) => setState(() {
-                  _buildingId = value;
-                  _roomId = null;
-                  _bedId = null;
+            FormSection(title: '3 · Rent', children: [
+              MoneyField(
+                  controller: _rent,
+                  label: 'Monthly rent',
+                  helper: chosen && rent != _rentFor(room, bed)
+                      ? 'Bed price is ${formatMoney(_rentFor(room, bed))}'
+                      : null,
+                  onChanged: (_) => setState(() {
+                        _suggestFirstRent();
+                        _error = null;
+                      })),
+              MoneyField(
+                  controller: _advance,
+                  label: 'Deposit (advance)',
+                  helper: 'Optional · held until they move out',
+                  onChanged: (_) => _clearError()),
+            ]),
+            FormSection(title: '4 · Dates', children: [
+              QuickDateField(
+                label: 'Moves in',
+                value: _joining,
+                shortcuts: const {0: 'Today', 1: 'Tomorrow'},
+                firstDate: DateTime(2020),
+                lastDate: DateTime.now().add(const Duration(days: 180)),
+                onChanged: (date) => setState(() {
+                  _joining = date;
+                  _dueDay = date.day;
+                  _suggestFirstRent();
                 }),
               ),
-              if (_buildingId != null)
-                roomChoices.isEmpty
-                    ? const _Note(
-                        'No free beds or units in this building right now.')
-                    : DropdownButtonFormField<String>(
-                        key: ValueKey('room/$_buildingId/$_roomId'),
-                        initialValue:
-                            roomChoices.any((value) => value.roomId == _roomId)
-                                ? _roomId
-                                : null,
-                        isExpanded: true,
-                        itemHeight: null,
-                        decoration: const InputDecoration(
-                            labelText: 'Room',
-                            prefixIcon:
-                                Icon(CupertinoIcons.rectangle_split_3x1)),
-                        items: [
-                          for (final choice in roomChoices)
-                            DropdownMenuItem(
-                                value: choice.roomId,
-                                child: Text(
-                                    '${choice.displayName(rooms)} · '
-                                    '${bedsOf(choice.roomId).where(free).length} free',
-                                    softWrap: true)),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _roomId = value;
-                          _bedId = null;
-                          _error = null;
-                        }),
-                      ),
-              if (room != null)
-                freeBeds.isEmpty && bed == null
-                    ? const _Note('Every bed in this room is taken.')
-                    : Wrap(spacing: 8, runSpacing: 8, children: [
-                        for (final choice in {
-                          ...freeBeds,
-                          if (bed != null && bed.roomId == _roomId) bed
-                        })
-                          ChoiceChip(
-                            key: ValueKey('bed-${choice.bedId}'),
-                            label:
-                                Text('${_bedLabel(room, choice, roomBeds)} · '
-                                    '${formatMoney(_rentFor(room, choice))}'),
-                            selected: choice.bedId == _bedId,
-                            onSelected: (_) => setState(() {
-                              _bedId = choice.bedId;
-                              _rent.text =
-                                  _rentFor(room, choice).toStringAsFixed(0);
-                              _error = null;
-                            }),
-                          ),
-                      ]),
+              DropdownButtonFormField<int>(
+                key: ValueKey('due/$_dueDay'),
+                initialValue: _dueDay,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                    labelText: 'Rent due every month on',
+                    prefixIcon: Icon(CupertinoIcons.bell)),
+                items: [
+                  for (var day = 1; day <= 31; day++)
+                    DropdownMenuItem(
+                        value: day,
+                        child: Text(day == _joining.day
+                            ? 'the ${_ordinal(day)} (move-in day)'
+                            : 'the ${_ordinal(day)}')),
+                ],
+                onChanged: (value) =>
+                    setState(() => _dueDay = value ?? _dueDay),
+              ),
             ]),
-            FormSection(title: 'Rent', children: [
-              Row(children: [
-                Expanded(
-                    child: MoneyField(
-                        controller: _rent,
-                        label: 'Monthly Rent',
-                        onChanged: (_) => setState(() => _error = null))),
-                const SizedBox(width: 12),
-                Expanded(
-                    child: MoneyField(
-                        controller: _advance,
-                        label: 'Advance',
-                        helper: 'Optional')),
-              ]),
-              Row(children: [
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: _pickDate,
-                    child: InputDecorator(
-                      decoration: const InputDecoration(
-                          labelText: 'Joining date',
-                          prefixIcon: Icon(CupertinoIcons.calendar)),
-                      child: Text(DateFormat('d MMM yyyy').format(_joining)),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    key: ValueKey('due/$_dueDay'),
-                    initialValue: _dueDay,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Rent due on'),
-                    items: [
-                      for (var day = 1; day <= 31; day++)
-                        DropdownMenuItem(
-                            value: day,
-                            child: Text('${_ordinal(day)} of month')),
-                    ],
-                    onChanged: (value) =>
-                        setState(() => _dueDay = value ?? _dueDay),
-                  ),
-                ),
-              ]),
+            FormSection(title: '5 · Payment', children: [
+              _FirstPayment(
+                on: _paidNow,
+                month: DateFormat('MMMM').format(_joining),
+                prorated: (_firstMonthRent() ?? 0) < (rent ?? 0),
+                controller: _firstRent,
+                onToggle: (value) => setState(() {
+                  _paidNow = value;
+                  if (value) _suggestFirstRent();
+                  _error = null;
+                }),
+                onEdited: () {
+                  _firstRentEdited = true;
+                  _clearError();
+                },
+              ),
             ]),
           ],
         );
       });
+
+  /// Free beds grouped by room, so one tap picks the bed and its price.
+  List<Widget> _bedPicker(List<BuildingModel> buildings, List<RoomModel> rooms,
+      List<BedModel> Function(String?) bedsOf, bool Function(BedModel) free) {
+    final openRooms = rooms
+        .where((room) =>
+            !room.isFlat &&
+            room.buildingId == _buildingId &&
+            room.isAvailable(rooms) &&
+            bedsOf(room.roomId).any(free))
+        .toList()
+      ..sort(
+          (a, b) => naturalCompare(a.displayName(rooms), b.displayName(rooms)));
+    int freeIn(String buildingId) => rooms
+        .where((room) =>
+            !room.isFlat &&
+            room.buildingId == buildingId &&
+            room.isAvailable(rooms))
+        .expand((room) => bedsOf(room.roomId))
+        .where(free)
+        .length;
+
+    return [
+      if (buildings.length > 1)
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final building in buildings)
+            ChoiceChip(
+              key: ValueKey('building-${building.buildingId}'),
+              label: Text(
+                  '${building.buildingName} · ${freeIn(building.buildingId!)} free'),
+              selected: building.buildingId == _buildingId,
+              onSelected: (_) => setState(() {
+                _buildingId = building.buildingId;
+                _roomId = null;
+                _bedId = null;
+              }),
+            ),
+        ]),
+      if (buildings.isEmpty)
+        const _Note('Add a building and rooms first, then add tenants.')
+      else if (_buildingId == null)
+        const _Note('Choose a building to see its free beds.', muted: true)
+      else if (openRooms.isEmpty)
+        const _Note('No free beds or units in this building right now.')
+      else
+        for (final room in openRooms)
+          _RoomBeds(
+            title: room.displayName(rooms),
+            freeCount: bedsOf(room.roomId).where(free).length,
+            children: [
+              for (final bed in bedsOf(room.roomId).where(free))
+                ChoiceChip(
+                  key: ValueKey('bed-${bed.bedId}'),
+                  label: Text('${_bedLabel(room, bed, bedsOf(room.roomId))} · '
+                      '${formatMoney(_rentFor(room, bed))}'),
+                  selected: bed.bedId == _bedId,
+                  onSelected: (_) => _chooseBed(room, bed),
+                ),
+            ],
+          ),
+    ];
+  }
+}
+
+String _bedLabel(RoomModel room, BedModel bed, List<BedModel> roomBeds) {
+  if (room.isWholeUnit) return room.roomType.label;
+  final number = roomBeds
+          .where((other) => other.bedType == bed.bedType)
+          .toList()
+          .indexOf(bed) +
+      1;
+  return '${bed.bedType == BedType.lower ? 'Lower' : 'Upper'} bed $number';
+}
+
+double _rentFor(RoomModel room, BedModel bed) =>
+    bed.bedType == BedType.lower ? room.lowerBedRent : room.upperBedRent;
+
+/// The bed that was picked, with a way back to the list.
+class _ChosenBed extends StatelessWidget {
+  final String title;
+  final String place;
+  final String price;
+  final VoidCallback onChange;
+  const _ChosenBed(
+      {required this.title,
+      required this.place,
+      required this.price,
+      required this.onChange});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+        decoration: BoxDecoration(
+          color: AppTheme.primaryColor.withValues(alpha: .06),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.primaryColor),
+        ),
+        child: Row(children: [
+          const Icon(CupertinoIcons.bed_double_fill,
+              color: AppTheme.primaryColor),
+          const SizedBox(width: 12),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('$title · $price',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, color: AppTheme.textColor)),
+              const SizedBox(height: 2),
+              Text(place,
+                  style: const TextStyle(
+                      fontSize: 13, color: AppTheme.secondaryTextColor)),
+            ]),
+          ),
+          TextButton(onPressed: onChange, child: const Text('Change')),
+        ]),
+      );
+}
+
+/// One room's free beds.
+class _RoomBeds extends StatelessWidget {
+  final String title;
+  final int freeCount;
+  final List<Widget> children;
+  const _RoomBeds(
+      {required this.title, required this.freeCount, required this.children});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFE6E6E6)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Text(title,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, color: AppTheme.textColor)),
+            ),
+            Text('$freeCount free',
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.successColor)),
+          ]),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: children),
+        ]),
+      );
+}
+
+/// "Received first rent now" with the amount owed for the move-in month.
+class _FirstPayment extends StatelessWidget {
+  final bool on;
+  final String month;
+  final bool prorated;
+  final TextEditingController controller;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback onEdited;
+  const _FirstPayment(
+      {required this.on,
+      required this.month,
+      required this.prorated,
+      required this.controller,
+      required this.onToggle,
+      required this.onEdited});
+
+  @override
+  Widget build(BuildContext context) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          value: on,
+          onChanged: onToggle,
+          title: const Text('Received rent now'),
+          subtitle: Text(on
+              ? 'Saved as $month rent. It shows as paid in Financials.'
+              : 'Leave off if they will pay later.'),
+        ),
+        if (on)
+          MoneyField(
+            controller: controller,
+            label: '$month rent received',
+            helper: prorated ? 'Prorated from the move-in day' : null,
+            onChanged: (_) => onEdited(),
+          ),
+      ]);
 }
 
 class _Note extends StatelessWidget {
   final String text;
-  const _Note(this.text);
+  final bool muted;
+  const _Note(this.text, {this.muted = false});
   @override
-  Widget build(BuildContext context) => Row(children: [
-        const Icon(CupertinoIcons.info, size: 16, color: AppTheme.errorColor),
-        const SizedBox(width: 8),
-        Expanded(
-            child: Text(text,
-                style:
-                    const TextStyle(color: AppTheme.errorColor, fontSize: 13))),
-      ]);
+  Widget build(BuildContext context) {
+    final color = muted ? AppTheme.secondaryTextColor : AppTheme.errorColor;
+    return Row(children: [
+      Icon(CupertinoIcons.info, size: 16, color: color),
+      const SizedBox(width: 8),
+      Expanded(child: Text(text, style: TextStyle(color: color, fontSize: 13))),
+    ]);
+  }
 }

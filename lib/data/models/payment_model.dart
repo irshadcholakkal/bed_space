@@ -30,8 +30,8 @@ class PaymentModel {
       tenantId: json['tenant_id']?.toString() ?? '',
       amount: double.tryParse(json['amount']?.toString() ?? '0') ?? 0.0,
       paymentMonth: json['payment_month']?.toString() ?? '',
-      paidDate: DateTime.tryParse(json['paid_date']?.toString() ?? '') ?? DateTime.now(),
+      paidDate: DateTime.tryParse(json['paid_date']?.toString() ?? '') ??
+          DateTime.now(),
     );
   }
 }
-

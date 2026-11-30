@@ -107,4 +107,41 @@ void main() {
             status: 409, details: {'error': 'Connect your workspace first.'})),
         'Connect your workspace first.');
   });
+
+  testWidgets('a backup running on the server is checked until it finishes',
+      (tester) async {
+    statusCheckInterval = const Duration(milliseconds: 10);
+    addTearDown(() => statusCheckInterval = const Duration(seconds: 5));
+    final now = DateTime.now().toUtc();
+    var checks = 0;
+    await tester.pumpWidget(app((action) async {
+      if (action == 'enable') return {'enabled': true, 'running': true};
+      if (checks++ == 0) return {'enabled': false};
+      return checks < 4
+          ? {'enabled': true, 'running': true}
+          : {
+              'enabled': true,
+              'last_backup_at': now.toIso8601String(),
+              'next_backup_at':
+                  now.add(const Duration(days: 7)).toIso8601String(),
+            };
+    }));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.text('Backing up now…'), findsOneWidget);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.textContaining('Last backup today at'), findsOneWidget);
+    expect(checks, 4);
+  });
+
+  test('no reply from the server (error 0) is explained', () {
+    final message = backupErrorMessage(const FunctionException(status: 0));
+    expect(message, contains('Could not reach the backup service'));
+    expect(message, contains('workspace-backups'));
+    expect(message, isNot(contains('error 0')));
+  });
 }

@@ -19,4 +19,3 @@ class RoomDetailRequested extends RoomEvent {
   @override
   List<Object> get props => [roomId];
 }
-

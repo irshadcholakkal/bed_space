@@ -70,6 +70,13 @@ String backupErrorMessage(Object error) {
       return 'Automatic backups are not set up on the server yet. '
           'Deploy the workspace-backups function (see docs/SAAS_SETUP.md).';
     }
+    // 0: the browser got no readable reply (offline, or the function is
+    // missing on the server, whose "not found" reply browsers block).
+    if (error.status == 0) {
+      return 'Could not reach the backup service. Check your connection. '
+          'If it keeps happening, the workspace-backups function is not '
+          'deployed on the server yet.';
+    }
     return 'The backup service is unavailable right now (error ${error.status}). '
         'Try again shortly.';
   }
@@ -122,6 +129,11 @@ class WorkspaceBackupTile extends StatefulWidget {
   State<WorkspaceBackupTile> createState() => _WorkspaceBackupTileState();
 }
 
+/// How often a running backup is checked, and for how long (10 minutes).
+@visibleForTesting
+Duration statusCheckInterval = const Duration(seconds: 5);
+const maxStatusChecks = 120;
+
 class _WorkspaceBackupTileState extends State<WorkspaceBackupTile> {
   BackupStatus? _status;
   String? _error;
@@ -141,7 +153,16 @@ class _WorkspaceBackupTileState extends State<WorkspaceBackupTile> {
       _error = null;
     });
     try {
-      final status = BackupStatus.fromJson(await _request(action));
+      var status = BackupStatus.fromJson(await _request(action));
+      // A backup runs on the server in the background: check until it ends.
+      for (var checks = 0;
+          status.running && mounted && checks < maxStatusChecks;
+          checks++) {
+        setState(() => _status = status);
+        await Future<void>.delayed(statusCheckInterval);
+        if (!mounted) return;
+        status = BackupStatus.fromJson(await _request('status'));
+      }
       if (mounted) setState(() => _status = status);
     } catch (error) {
       if (mounted) setState(() => _error = backupErrorMessage(error));

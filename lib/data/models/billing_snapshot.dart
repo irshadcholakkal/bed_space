@@ -65,7 +65,10 @@ class BillingSnapshot {
             leave.month == start.month)) {
       final from = join.isAfter(start) ? join.day : 1;
       final to = leave != null && leave.isBefore(end) ? leave.day : end.day;
-      return tenant.rentAmount / 30 * math.max(0, to - from + 1);
+      final days = math.max(0, to - from + 1);
+      // A whole month is the full rent, even in a 31-day month.
+      if (from == 1 && to == end.day) return tenant.rentAmount;
+      return math.min(tenant.rentAmount, tenant.rentAmount / 30 * days);
     }
     return tenant.rentAmount;
   }

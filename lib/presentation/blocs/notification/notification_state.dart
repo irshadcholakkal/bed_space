@@ -21,4 +21,3 @@ class NotificationError extends NotificationState {
   @override
   List<Object> get props => [message];
 }
-

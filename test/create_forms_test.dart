@@ -182,10 +182,8 @@ void main() {
       final bloc = _Bloc(data());
       addTearDown(bloc.close);
       await pumpForm(tester, bloc, const AddTenantForm());
-      await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Room 101 · 2 free').last);
-      await tester.pumpAndSettle();
+      // Free beds are listed straight away, grouped by room.
+      expect(find.text('2 free'), findsOneWidget);
       // l1 has an active tenant, so it is not offered.
       expect(find.byKey(const ValueKey('bed-l1')), findsNothing);
       expect(find.text('Lower bed 2 · AED 700'), findsOneWidget);
@@ -193,11 +191,63 @@ void main() {
       await tester.pump();
       expect(
           tester
-              .widget<TextField>(find.widgetWithText(TextField, 'Monthly Rent'))
+              .widget<TextField>(find.widgetWithText(TextField, 'Monthly rent'))
               .controller!
               .text,
           '600');
-      expect(find.textContaining('Upper bed 1 in Room 101'), findsOneWidget);
+      expect(find.textContaining('Upper bed 1, Room 101'), findsOneWidget);
+      // The picked bed collapses into a card that can be changed.
+      expect(find.text('Upper bed 1 · AED 600'), findsOneWidget);
+      await tester.tap(find.text('Change'));
+      await tester.pump();
+      expect(find.text('Lower bed 2 · AED 700'), findsOneWidget);
+    });
+
+    testWidgets('can record the first rent with the new tenant',
+        (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(
+          tester,
+          bloc,
+          const AddTenantForm(
+              buildingId: 'b1', roomId: 'r1', bedId: 'u1', rent: 600));
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Full name'), 'Ravi Kumar');
+      final toggle = find.byType(Switch);
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pump();
+      final received = find.byWidgetPredicate((widget) =>
+          widget is TextField &&
+          (widget.decoration?.labelText ?? '').endsWith('rent received'));
+      expect(received, findsOneWidget);
+      // Prefilled with what is owed for the move-in month.
+      expect(tester.widget<TextField>(received).controller!.text, isNotEmpty);
+      await tester.enterText(received, '450');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add tenant'));
+      await tester.pump();
+      final event = bloc.events.whereType<AddTenant>().single;
+      expect(event.firstRent, 450);
+      expect(event.tenant.rentAmount, 600);
+    });
+
+    testWidgets('rejects a phone number that is too short', (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(
+          tester,
+          bloc,
+          const AddTenantForm(
+              buildingId: 'b1', roomId: 'r1', bedId: 'u1', rent: 600));
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Full name'), 'Ravi Kumar');
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Phone (WhatsApp)'), '0501');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add tenant'));
+      await tester.pump();
+      expect(find.textContaining('Check the phone number'), findsOneWidget);
+      expect(bloc.events.whereType<AddTenant>(), isEmpty);
     });
 
     testWidgets('asks for a name, then saves the chosen bed', (tester) async {
@@ -214,7 +264,7 @@ void main() {
       expect(bloc.events.whereType<AddTenant>(), isEmpty);
 
       await tester.enterText(
-          find.widgetWithText(TextField, 'Tenant Name'), 'Ravi Kumar');
+          find.widgetWithText(TextField, 'Full name'), 'Ravi Kumar');
       await tester.tap(find.widgetWithText(FilledButton, 'Add tenant'));
       await tester.pump();
       final tenant = bloc.events.whereType<AddTenant>().single.tenant;
@@ -222,6 +272,7 @@ void main() {
       expect(tenant.bedId, 'u1');
       expect(tenant.rentAmount, 600);
       expect(tenant.advanceAmount, 0);
+      expect(bloc.events.whereType<AddTenant>().single.firstRent, 0);
     });
 
     testWidgets('fits a small phone with large text', (tester) async {
@@ -234,6 +285,16 @@ void main() {
               buildingId: 'b1', roomId: 'r1', bedId: 'u1', rent: 600),
           size: const Size(320, 640),
           textScale: 1.5);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('bed picker fits a small phone with large text',
+        (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, const AddTenantForm(),
+          size: const Size(320, 640), textScale: 1.5);
+      expect(find.text('2 free'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

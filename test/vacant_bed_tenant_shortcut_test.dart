@@ -106,24 +106,17 @@ void main() {
       await tester.tap(find.text('Upper Bed'));
       await tester.pumpAndSettle();
       if (kind == 'vacant') {
-        expect(find.widgetWithText(TextField, 'Tenant Name'), findsOneWidget);
-        final dropdowns = tester.widgetList<DropdownButtonFormField<String>>(
-            find.byType(DropdownButtonFormField<String>));
-        expect(dropdowns.map((field) => field.initialValue),
-            containsAll(['building', 'room']));
+        expect(find.widgetWithText(TextField, 'Full name'), findsOneWidget);
         final rent = tester
-            .widget<TextField>(find.widgetWithText(TextField, 'Monthly Rent'));
+            .widget<TextField>(find.widgetWithText(TextField, 'Monthly rent'));
         expect(rent.controller!.text, '600');
-        expect(
-            tester
-                .widget<ChoiceChip>(
-                    find.widgetWithText(ChoiceChip, 'Upper bed 1 · AED 600'))
-                .selected,
-            isTrue);
+        // The tapped bed is already chosen, shown as a card with Change.
+        expect(find.text('Upper bed 1 · AED 600'), findsOneWidget);
+        expect(find.text('Change'), findsOneWidget);
         expect(find.text('Bed Availability'), findsNothing);
       } else {
         expect(find.text('Bed Availability'), findsOneWidget);
-        expect(find.widgetWithText(TextField, 'Tenant Name'), findsNothing);
+        expect(find.widgetWithText(TextField, 'Full name'), findsNothing);
         expect(find.text('Tap to add tenant'), findsNothing);
       }
       expect(tester.takeException(), isNull);

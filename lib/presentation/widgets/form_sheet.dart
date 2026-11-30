@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import '../theme/app_theme.dart';
 
@@ -35,6 +36,11 @@ class FormSheet extends StatelessWidget {
   /// One line saying what will be created, shown above the button.
   final String? summary;
 
+  /// An optional second, quieter action under the main button, e.g.
+  /// "Save and add another".
+  final String? secondaryLabel;
+  final VoidCallback? onSecondary;
+
   const FormSheet({
     super.key,
     required this.title,
@@ -46,6 +52,8 @@ class FormSheet extends StatelessWidget {
     this.busyLabel,
     this.error,
     this.summary,
+    this.secondaryLabel,
+    this.onSecondary,
   });
 
   @override
@@ -165,6 +173,11 @@ class FormSheet extends StatelessWidget {
                                       ])
                                 : Text(actionLabel),
                           ),
+                          if (secondaryLabel != null)
+                            TextButton(
+                              onPressed: busy ? null : onSecondary,
+                              child: Text(secondaryLabel!),
+                            ),
                         ]),
                   ),
                 ),
@@ -364,7 +377,8 @@ class MoneyField extends StatelessWidget {
 
 /// Parses a dirham amount, or null when empty or invalid.
 double? parseMoney(String text) {
-  final value = double.tryParse(text.trim());
+  final value = double.tryParse(
+      text.trim().replaceAll(',', '').replaceFirst(RegExp(r'^AED\s*'), ''));
   return value == null || !value.isFinite || value < 0 ? null : value;
 }
 
@@ -372,3 +386,68 @@ double? parseMoney(String text) {
 String formatMoney(double value) => value == value.roundToDouble()
     ? 'AED ${value.toStringAsFixed(0).replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}'
     : 'AED ${value.toStringAsFixed(2)}';
+
+/// A date with one-tap shortcuts ("Today", "Yesterday"…) and a calendar for
+/// anything else.
+class QuickDateField extends StatelessWidget {
+  final String label;
+  final DateTime value;
+  final ValueChanged<DateTime> onChanged;
+
+  /// Day offsets from today offered as chips, e.g. {0: 'Today', -1: 'Yesterday'}.
+  final Map<int, String> shortcuts;
+  final DateTime firstDate;
+  final DateTime lastDate;
+  const QuickDateField({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    required this.shortcuts,
+    required this.firstDate,
+    required this.lastDate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final picked = DateUtils.dateOnly(value);
+    final isShortcut = shortcuts.keys.any(
+        (days) => DateUtils.isSameDay(today.add(Duration(days: days)), picked));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(label,
+          style: const TextStyle(
+              fontSize: 13, fontWeight: FontWeight.w600, color: _ink)),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final MapEntry(key: days, value: name) in shortcuts.entries)
+          ChoiceChip(
+            label: Text(name),
+            selected:
+                DateUtils.isSameDay(today.add(Duration(days: days)), picked),
+            onSelected: (_) => onChanged(today.add(Duration(days: days))),
+          ),
+        ActionChip(
+          avatar: const Icon(CupertinoIcons.calendar, size: 16),
+          label: Text(isShortcut
+              ? 'Other date'
+              : DateFormat('d MMM yyyy').format(picked)),
+          side: isShortcut
+              ? null
+              : const BorderSide(color: AppTheme.primaryColor),
+          onPressed: () async {
+            final date = await showDatePicker(
+                context: context,
+                initialDate:
+                    picked.isBefore(firstDate) || picked.isAfter(lastDate)
+                        ? today
+                        : picked,
+                firstDate: firstDate,
+                lastDate: lastDate);
+            if (date != null) onChanged(DateUtils.dateOnly(date));
+          },
+        ),
+      ]),
+    ]);
+  }
+}

@@ -12,32 +12,17 @@ class FinancialInitial extends FinancialState {}
 class FinancialLoading extends FinancialState {}
 
 class FinancialLoaded extends FinancialState {
-  final String month;
-  final List<TenantPaymentStatus> tenantPayments;
-  final Map<String, double> roomTotals;
-  final double expenses;
-  final double totalRefunds;
-  final double profit;
-  final List<ExpenseModel> monthExpenses;
+  final MonthFinancials summary;
 
-  const FinancialLoaded({
-    required this.month,
-    required this.tenantPayments,
-    required this.roomTotals,
-    this.expenses = 0.0,
-    this.totalRefunds = 0.0,
-    this.profit = 0.0,
-    this.monthExpenses = const [],
-  });
+  const FinancialLoaded(this.summary);
+
+  String get month => summary.month;
+  List<TenantPaymentStatus> get tenantPayments => summary.tenants;
+  double get expenses => summary.expenses;
+  double get totalRefunds => summary.refunds;
+  double get profit => summary.profit;
+  List<ExpenseModel> get monthExpenses => summary.monthExpenses;
 
   @override
-  List<Object> get props => [
-        month,
-        tenantPayments,
-        roomTotals,
-        expenses,
-        totalRefunds,
-        profit,
-        monthExpenses,
-      ];
+  List<Object> get props => [summary];
 }

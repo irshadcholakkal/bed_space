@@ -1,6 +1,7 @@
 import '../../../data/models/booking_model.dart';
 import 'dart:async';
 import 'package:uuid/uuid.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:equatable/equatable.dart';
 import '../../../data/models/building_model.dart';
@@ -317,7 +318,19 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
       if (room == null || !room.isAvailable(rooms)) {
         throw StateError('Choose an available room for this tenant.');
       }
-      await _repository.addTenant(event.tenant);
+      // The id is set here so the move-in payment can point to the tenant.
+      final tenant = event.tenant.tenantId?.isNotEmpty == true
+          ? event.tenant
+          : event.tenant.copyWith(tenantId: const Uuid().v4());
+      await _repository.addTenant(tenant);
+      if (event.firstRent > 0) {
+        final joined = tenant.joiningDate;
+        await _repository.addPayment(PaymentModel(
+            tenantId: tenant.tenantId!,
+            amount: event.firstRent,
+            paymentMonth: DateFormat('yyyy-MM').format(joined),
+            paidDate: DateTime.now()));
+      }
     } catch (e) {
       emit(_currentState.copyWith(error: e.toString(), isLoading: false));
     }

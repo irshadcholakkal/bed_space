@@ -85,10 +85,13 @@ class LoadTenants extends ManagementEvent {
 class AddTenant extends ManagementEvent {
   final TenantModel tenant;
 
-  const AddTenant(this.tenant);
+  /// Rent received at move-in, saved right after the tenant.
+  final double firstRent;
+
+  const AddTenant(this.tenant, {this.firstRent = 0});
 
   @override
-  List<Object> get props => [tenant];
+  List<Object> get props => [tenant, firstRent];
 }
 
 class UpdateTenant extends ManagementEvent {

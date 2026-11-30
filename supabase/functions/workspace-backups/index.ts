@@ -61,7 +61,7 @@ async function backUp(owner: string, backup: Backup, supplied?: string) {
   const path = scope("workspace_backups", "owner_id", owner);
   const startedAt = new Date().toISOString();
   await update(path, { dispatched_at: startedAt });
-  return await runBackup({
+  return runBackup({
     backup,
     getAccess: (email: string) => googleAccess(owner, email, supplied),
     copy: (token: string) =>
@@ -240,8 +240,21 @@ Deno.serve(async (request) => {
     }
 
     // Run now, so the owner sees the first backup (or the reason it failed)
-    // straight away instead of waiting for the scheduler.
-    const result = await backUp(user.id, backup, supplied);
+    // straight away instead of waiting for the scheduler. Copying every tab
+    // can take a while, so it finishes in the background and the app polls
+    // "status"; a browser kept waiting would lose the reply.
+    const job = backUp(user.id, backup, supplied);
+    const runtime = (globalThis as unknown as {
+      EdgeRuntime?: { waitUntil(promise: Promise<unknown>): void };
+    }).EdgeRuntime;
+    if (runtime?.waitUntil) {
+      runtime.waitUntil(job.catch(() => undefined));
+      // backUp marks the row as running before it starts copying.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const [started]: Backup[] = await database(path);
+      return reply({ ...backupStatus(started, current), running: true });
+    }
+    const result = await job;
     const [saved]: Backup[] = await database(path);
     return reply({ ...backupStatus(saved, current), ran: result.ok });
   } catch (error) {

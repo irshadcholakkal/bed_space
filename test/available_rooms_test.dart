@@ -1,3 +1,4 @@
+import 'package:bed_space/presentation/widgets/add_tenant_form.dart';
 import 'package:bed_space/data/models/bed_model.dart';
 import 'package:bed_space/data/models/booking_model.dart';
 import 'package:bed_space/data/models/building_model.dart';
@@ -200,10 +201,11 @@ void main() {
     await pumpAvailable(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Add tenant').first);
     await tester.pumpAndSettle();
-    final dropdowns = tester.widgetList<DropdownButtonFormField<String>>(
-        find.byType(DropdownButtonFormField<String>));
-    expect(dropdowns.map((field) => field.initialValue),
-        containsAll(['a', 'main']));
+    final form = tester.widget<AddTenantForm>(find.byType(AddTenantForm));
+    expect([form.buildingId, form.roomId], ['a', 'main']);
+    expect(form.bedId, isNotNull);
+    // The bed is already chosen, so the picker is collapsed.
+    expect(find.text('Change'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

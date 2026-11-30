@@ -37,9 +37,9 @@ class StatCard extends StatelessWidget {
                 Text(
                   title,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.subtitleColor,
-                  ),
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.subtitleColor,
+                      ),
                 ),
                 Icon(icon, color: color, size: 24),
               ],
@@ -48,9 +48,9 @@ class StatCard extends StatelessWidget {
             Text(
               value,
               style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                fontWeight: FontWeight.w800,
-                color: AppTheme.textColor,
-              ),
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.textColor,
+                  ),
             ),
           ],
         ),

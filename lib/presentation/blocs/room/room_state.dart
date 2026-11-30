@@ -49,11 +49,11 @@ class RoomsLoaded extends RoomState {
 
   @override
   List<Object?> get props => [
-    ...super.props,
-    selectedRoomDetails,
-    isDetailsLoading,
-    error,
-  ];
+        ...super.props,
+        selectedRoomDetails,
+        isDetailsLoading,
+        error,
+      ];
 }
 
 class RoomError extends RoomState {

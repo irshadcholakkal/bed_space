@@ -10,6 +10,7 @@ import '../../data/models/payment_model.dart';
 import '../../data/models/expense_model.dart';
 import '../theme/app_theme.dart';
 import '../widgets/add_expense_form.dart';
+import '../widgets/form_sheet.dart' show formatMoney, parseMoney;
 import '../widgets/sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
@@ -55,25 +56,12 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
             }
 
             if (state is FinancialLoaded) {
-              final paidTenants = state.tenantPayments
-                  .where((tp) => tp.status == PaymentStatus.paid)
-                  .toList();
-              final partialTenants = state.tenantPayments
-                  .where((tp) => tp.status == PaymentStatus.partial)
-                  .toList();
-              final overdueTenants = state.tenantPayments
-                  .where((tp) => tp.status == PaymentStatus.overdue)
-                  .toList();
-
-              final totalRentalIncome = state.tenantPayments.fold<double>(
-                0,
-                (sum, tp) => sum + tp.rentAmount,
-              );
-
-              final totalCollected = state.tenantPayments.fold<double>(
-                0,
-                (sum, tp) => sum + tp.paidAmount,
-              );
+              final summary = state.summary;
+              final paidTenants = summary.withStatus(PaymentStatus.paid);
+              final partialTenants = summary.withStatus(PaymentStatus.partial);
+              final overdueTenants = summary.withStatus(PaymentStatus.overdue);
+              final upcomingTenants =
+                  summary.withStatus(PaymentStatus.upcoming);
 
               return RefreshIndicator(
                 onRefresh: () => refreshWorkspace(context),
@@ -89,23 +77,16 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                           children: [
                             _buildMonthSelector(state.month),
                             const SizedBox(height: 24),
-                            _buildRevenueSummary(
-                              totalCollected - state.totalRefunds,
-                              totalRentalIncome,
-                              state.expenses,
-                              state.totalRefunds,
-                              state.profit,
-                            ),
+                            _buildRevenueSummary(summary),
                             const SizedBox(height: 32),
                             _buildChartsSection(
                               paidTenants,
                               partialTenants,
                               overdueTenants,
+                              upcomingTenants,
                             ),
                             const SizedBox(height: 32),
-                            if (overdueTenants.isEmpty &&
-                                partialTenants.isEmpty &&
-                                paidTenants.isEmpty)
+                            if (summary.tenants.isEmpty)
                               const Center(
                                 child: Text("No data for this month"),
                               ),
@@ -121,9 +102,15 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                       ),
                     if (partialTenants.isNotEmpty)
                       _buildTenantSection(
-                        'Partially Paid',
+                        'Partially paid',
                         partialTenants,
                         PaymentStatus.partial,
+                      ),
+                    if (upcomingTenants.isNotEmpty)
+                      _buildTenantSection(
+                        'Not due yet',
+                        upcomingTenants,
+                        PaymentStatus.upcoming,
                       ),
                     if (paidTenants.isNotEmpty)
                       _buildTenantSection(
@@ -202,12 +189,15 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
               size: 20,
             ),
             const SizedBox(width: 8),
-            Text(
-              _formatMonth(currentMonth),
-              style: const TextStyle(
-                fontWeight: FontWeight.w600,
-                fontSize: 16,
-                color: AppTheme.textColor,
+            Flexible(
+              child: Text(
+                _formatMonth(currentMonth),
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 16,
+                  color: AppTheme.textColor,
+                ),
               ),
             ),
             const SizedBox(width: 4),
@@ -222,13 +212,10 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
     );
   }
 
-  Widget _buildRevenueSummary(
-    double collected,
-    double expected,
-    double expenses,
-    double refunds,
-    double profit,
-  ) {
+  Widget _buildRevenueSummary(MonthFinancials summary) {
+    const label = TextStyle(color: Colors.white70, fontSize: 14);
+    const value = TextStyle(
+        color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -253,81 +240,72 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Net Revenue',
-                    style: TextStyle(color: Colors.white70, fontSize: 14),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'د.إ${collected.toStringAsFixed(0)}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Collected', style: label),
+                    const SizedBox(height: 4),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(formatMoney(summary.collected),
+                          key: const ValueKey('financials-collected'),
+                          style: value),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  const Text(
-                    'Net Profit',
-                    style: TextStyle(color: Colors.white70, fontSize: 14),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'د.إ${profit.toStringAsFixed(0)}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Net profit', style: label),
+                    const SizedBox(height: 4),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(formatMoney(summary.profit),
+                          key: const ValueKey('financials-profit'),
+                          style: value),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
+              _buildSummaryChip('Rent due', formatMoney(summary.expected)),
               _buildSummaryChip(
-                  'Expected', 'د.إ${expected.toStringAsFixed(0)}'),
-              _buildSummaryChip(
-                  'Expenses', 'د.إ${expenses.toStringAsFixed(0)}'),
-              _buildSummaryChip('Refunds', 'د.إ${refunds.toStringAsFixed(0)}'),
+                  'Outstanding', formatMoney(summary.outstanding)),
+              _buildSummaryChip('Expenses', formatMoney(summary.expenses)),
+              _buildSummaryChip('Refunds', formatMoney(summary.refunds)),
             ],
           ),
           const SizedBox(height: 16),
-          // Progress Bar
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: LinearProgressIndicator(
-              value: expected > 0 ? collected / expected : 0,
+              value: summary.progress,
               backgroundColor: Colors.white.withValues(alpha: 0.2),
               valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
               minHeight: 6,
             ),
           ),
           const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              expected > 0
-                  ? '${((collected / expected) * 100).toStringAsFixed(1)}%'
-                  : '0%',
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              ),
+          Text(
+            '${(summary.progress * 100).round()}% of this month\'s rent collected',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
             ),
           ),
         ],
@@ -342,40 +320,44 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
         color: Colors.white.withValues(alpha: 0.2),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        children: [
-          Text(
-            '$label: ',
-            style: const TextStyle(
-              color: Colors.white70,
-              fontWeight: FontWeight.normal,
-              fontSize: 12,
-            ),
+      child: Text.rich(
+        TextSpan(children: [
+          TextSpan(
+            text: '$label: ',
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
           ),
-          Text(
-            value,
+          TextSpan(
+            text: value,
             style: const TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.bold,
               fontSize: 12,
             ),
           ),
-        ],
+        ]),
       ),
     );
   }
 
-  Widget _buildChartsSection(List paid, List partial, List overdue) {
-    // Safety check if all empty
-    if (paid.isEmpty && partial.isEmpty && overdue.isEmpty) {
+  Widget _buildChartsSection(
+      List paid, List partial, List overdue, List upcoming) {
+    if (paid.isEmpty &&
+        partial.isEmpty &&
+        overdue.isEmpty &&
+        upcoming.isEmpty) {
       return const SizedBox.shrink();
     }
+    final groups = [
+      (AppTheme.successColor, 'Paid', paid.length),
+      (Colors.orange, 'Partially paid', partial.length),
+      (AppTheme.errorColor, 'Overdue', overdue.length),
+      (AppTheme.secondaryTextColor, 'Not due yet', upcoming.length),
+    ];
 
     return SizedBox(
       height: 200,
       child: Row(
         children: [
-          // Pie Chart
           Expanded(
             flex: 4,
             child: PieChart(
@@ -383,54 +365,27 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                 sectionsSpace: 0,
                 centerSpaceRadius: 40,
                 sections: [
-                  if (paid.isNotEmpty)
-                    PieChartSectionData(
-                      color: AppTheme.successColor,
-                      value: paid.length.toDouble(),
-                      title: '',
-                      radius: 25,
-                    ),
-                  if (partial.isNotEmpty)
-                    PieChartSectionData(
-                      color: Colors.orange,
-                      value: partial.length.toDouble(),
-                      title: '',
-                      radius: 22,
-                    ),
-                  if (overdue.isNotEmpty)
-                    PieChartSectionData(
-                      color: AppTheme.errorColor, // Red for overdue
-                      value: overdue.length.toDouble(),
-                      title: '',
-                      radius: 20,
-                    ),
+                  for (final (color, _, count) in groups)
+                    if (count > 0)
+                      PieChartSectionData(
+                        color: color,
+                        value: count.toDouble(),
+                        title: '',
+                        radius: 24,
+                      ),
                 ],
               ),
             ),
           ),
-          // Legend/Stats
           Expanded(
             flex: 6,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                _buildLegendItem(
-                  AppTheme.successColor,
-                  'Paid',
-                  paid.length.toString(),
-                ),
-                const SizedBox(height: 8),
-                _buildLegendItem(
-                  Colors.orange,
-                  'Partial',
-                  partial.length.toString(),
-                ),
-                const SizedBox(height: 8),
-                _buildLegendItem(
-                  AppTheme.errorColor,
-                  'Overdue',
-                  overdue.length.toString(),
-                ),
+                for (final (color, name, count) in groups) ...[
+                  _buildLegendItem(color, name, '$count'),
+                  const SizedBox(height: 8),
+                ],
               ],
             ),
           ),
@@ -448,14 +403,17 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 8),
-        Text(
-          label,
-          style: const TextStyle(
-            color: AppTheme.secondaryTextColor,
-            fontWeight: FontWeight.w500,
+        Expanded(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppTheme.secondaryTextColor,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 4),
         Text(
           value,
           style: TextStyle(
@@ -470,26 +428,27 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
 
   SliverList _buildTenantSection(
     String title,
-    List items,
+    List<TenantPaymentStatus> items,
     PaymentStatus status,
   ) {
-    Color statusColor;
-    IconData statusIcon;
-
-    switch (status) {
-      case PaymentStatus.paid:
-        statusColor = AppTheme.successColor;
-        statusIcon = CupertinoIcons.checkmark;
-        break;
-      case PaymentStatus.partial:
-        statusColor = Colors.orange;
-        statusIcon = CupertinoIcons.clock_fill; // Or similar
-        break;
-      case PaymentStatus.overdue:
-        statusColor = AppTheme.errorColor;
-        statusIcon = CupertinoIcons.exclamationmark;
-        break;
-    }
+    final (Color statusColor, IconData statusIcon) = switch (status) {
+      PaymentStatus.paid => (AppTheme.successColor, CupertinoIcons.checkmark),
+      PaymentStatus.partial => (Colors.orange, CupertinoIcons.clock_fill),
+      PaymentStatus.overdue => (
+          AppTheme.errorColor,
+          CupertinoIcons.exclamationmark
+        ),
+      PaymentStatus.upcoming => (
+          AppTheme.secondaryTextColor,
+          CupertinoIcons.calendar
+        ),
+    };
+    final now = DateTime.now();
+    final day = DateFormat('d MMM');
+    final total = items.fold<double>(
+        0,
+        (sum, t) =>
+            sum + (status == PaymentStatus.paid ? t.paidAmount : t.balance));
 
     return SliverList(
       delegate: SliverChildBuilderDelegate((context, index) {
@@ -497,7 +456,7 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
           return Padding(
             padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
             child: Text(
-              title.toUpperCase(),
+              '${title.toUpperCase()} · ${items.length} · ${formatMoney(total)}',
               style: TextStyle(
                 color: AppTheme.secondaryTextColor,
                 fontSize: 12,
@@ -507,9 +466,36 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
             ),
           );
         }
-        final TenantPaymentStatus item =
-            items[index - 1]; // Cast for safety if needed, but list is typed
-        final dueAmount = item.rentAmount - item.paidAmount;
+        final item = items[index - 1];
+        final late = item.isLate(now);
+
+        // What the card says about the money, per status.
+        final (String amount, String note, Color noteColor) = switch (status) {
+          PaymentStatus.paid => (
+              formatMoney(item.paidAmount),
+              item.credit > 0
+                  ? '${formatMoney(item.credit)} extra'
+                  : 'Paid in full',
+              AppTheme.successColor
+            ),
+          PaymentStatus.partial => (
+              formatMoney(item.balance),
+              late
+                  ? 'Left to pay · overdue since ${day.format(item.dueDate)}'
+                  : 'Left to pay · due ${day.format(item.dueDate)}',
+              late ? AppTheme.errorColor : Colors.orange
+            ),
+          PaymentStatus.overdue => (
+              formatMoney(item.balance),
+              'Overdue since ${day.format(item.dueDate)}',
+              AppTheme.errorColor
+            ),
+          PaymentStatus.upcoming => (
+              formatMoney(item.balance),
+              'Due ${day.format(item.dueDate)}',
+              AppTheme.secondaryTextColor
+            ),
+        };
 
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
@@ -527,7 +513,7 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                         item.tenant.tenantId!,
                         item.tenant.tenantName,
                         _selectedMonth,
-                        dueAmount,
+                        item.balance,
                       ),
               borderRadius: BorderRadius.circular(16),
               child: ListTile(
@@ -550,19 +536,30 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Building :${item.buildingName ?? "Unknown"}',
+                      '${item.buildingName ?? "Unknown"} · ${item.roomNumber ?? 'Room ${item.tenant.roomId}'}',
                       style: const TextStyle(
                         color: AppTheme.secondaryTextColor,
                         fontSize: 13,
                       ),
                     ),
-                    Text(
-                      item.roomNumber ?? 'Room ${item.tenant.roomId}',
-                      style: const TextStyle(
-                        color: AppTheme.secondaryTextColor,
-                        fontSize: 13,
+                    if (status != PaymentStatus.paid)
+                      Text(
+                        'Paid ${formatMoney(item.paidAmount)} of ${formatMoney(item.rentAmount)}',
+                        style: const TextStyle(
+                          color: AppTheme.secondaryTextColor,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
+                    if (note.isNotEmpty)
+                      Text(
+                        note,
+                        style: TextStyle(
+                          color: noteColor,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     TextButton.icon(
                       icon: const Icon(CupertinoIcons.chat_bubble, size: 16),
                       label: const Text('WhatsApp'),
@@ -571,15 +568,6 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                       onPressed: () => openTenantWhatsApp(context, item.tenant,
                           month: _selectedMonth),
                     ),
-                    if (status == PaymentStatus.partial)
-                      Text(
-                        'Paid: د.إ${item.paidAmount.toStringAsFixed(0)} / د.إ${item.rentAmount.toStringAsFixed(0)}',
-                        style: const TextStyle(
-                          color: Colors.orange,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
                   ],
                 ),
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -588,27 +576,22 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        'د.إ${item.rentAmount.toStringAsFixed(0)}',
+                        amount,
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
-                          color: AppTheme.textColor,
+                          color: status == PaymentStatus.paid
+                              ? AppTheme.textColor
+                              : statusColor == AppTheme.secondaryTextColor
+                                  ? AppTheme.textColor
+                                  : statusColor,
                         ),
                       ),
-                      if (status == PaymentStatus.overdue)
+                      if (status != PaymentStatus.paid)
                         const Text(
-                          'Tap to Pay',
+                          'Tap to record',
                           style: TextStyle(
                             color: AppTheme.primaryColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        )
-                      else if (status == PaymentStatus.partial)
-                        Text(
-                          'Due: د.إ${dueAmount.toStringAsFixed(0)}',
-                          style: const TextStyle(
-                            color: AppTheme.errorColor,
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
                           ),
@@ -720,7 +703,9 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
   ) {
     final managementBloc = context.read<ManagementBloc>();
     final amountController = TextEditingController(
-      text: dueAmount.toInt().toString(),
+      text: dueAmount == dueAmount.roundToDouble()
+          ? dueAmount.toStringAsFixed(0)
+          : dueAmount.toStringAsFixed(2),
     );
     DateTime selectedDate = DateTime.now();
 
@@ -780,7 +765,8 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                         labelText: 'Payment Amount',
                         prefixIcon: Icon(CupertinoIcons.money_dollar_circle),
                       ),
-                      keyboardType: TextInputType.number,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
                       enabled: !isSubmitting,
                     ),
                     const SizedBox(height: 16),
@@ -824,7 +810,8 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                       onPressed: isSubmitting
                           ? null
                           : () async {
-                              if (amountController.text.isEmpty) return;
+                              final amount = parseMoney(amountController.text);
+                              if (amount == null || amount <= 0) return;
 
                               setState(() {
                                 isSubmitting = true;
@@ -832,8 +819,7 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
 
                               final payment = PaymentModel(
                                 tenantId: tenantId,
-                                amount:
-                                    double.tryParse(amountController.text) ?? 0,
+                                amount: amount,
                                 paymentMonth: month,
                                 paidDate: selectedDate,
                               );

@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
+import '../../data/models/building_model.dart';
 import '../../data/models/expense_model.dart';
 import '../../data/models/room_model.dart';
 import '../blocs/management/management_bloc.dart';
 import '../screens/rooms_screen.dart' show naturalCompare;
+import '../theme/app_theme.dart';
 import 'form_sheet.dart';
 
 /// Record an expense against a flat, room or other space. With [roomId] the
@@ -19,14 +21,15 @@ void showAddExpenseForm(BuildContext context, {String? roomId}) {
           value: bloc, child: AddExpenseForm(roomId: roomId)));
 }
 
-/// Categories people record by hand. Refunds are created at check-out.
+/// Categories people record by hand, with an example of each. Refunds are
+/// created at check-out.
 const _categories = [
-  (ExpenseType.rent, CupertinoIcons.house),
-  (ExpenseType.sewa, CupertinoIcons.bolt),
-  (ExpenseType.maintenance, CupertinoIcons.wrench),
-  (ExpenseType.internet, CupertinoIcons.wifi),
-  (ExpenseType.cleaning, CupertinoIcons.sparkles),
-  (ExpenseType.other, CupertinoIcons.ellipsis_circle),
+  (ExpenseType.rent, CupertinoIcons.house, 'Rent you pay the landlord'),
+  (ExpenseType.sewa, CupertinoIcons.bolt, 'Electricity and water bill'),
+  (ExpenseType.maintenance, CupertinoIcons.wrench, 'Repairs, AC, plumbing'),
+  (ExpenseType.internet, CupertinoIcons.wifi, 'Wi-Fi and internet'),
+  (ExpenseType.cleaning, CupertinoIcons.sparkles, 'Cleaning and supplies'),
+  (ExpenseType.other, CupertinoIcons.ellipsis_circle, 'Anything else'),
 ];
 
 String _categoryName(ExpenseType type) =>
@@ -47,9 +50,14 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
   final _note = TextEditingController();
   String? _buildingId;
   late String? _roomId = widget.roomId;
+  bool _changingSpace = false;
   ExpenseType _type = ExpenseType.maintenance;
   DateTime _date = DateUtils.dateOnly(DateTime.now());
   String? _error;
+
+  /// What "Save and add another" just saved, shown until the next entry.
+  String? _added;
+  int _addedCount = 0;
 
   @override
   void dispose() {
@@ -80,24 +88,16 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
     ];
   }
 
-  Future<void> _pickDate() async {
-    final picked = await showDatePicker(
-        context: context,
-        initialDate: _date,
-        firstDate: DateTime(2020),
-        lastDate: DateTime.now().add(const Duration(days: 365)));
-    if (picked != null) setState(() => _date = picked);
-  }
-
-  void _save() {
-    if (_roomId == null) {
-      setState(() => _error = 'Choose the flat, room or space this was for.');
-      return;
-    }
+  /// Saves the expense. Returns a short description, or null when invalid.
+  String? _record(List<RoomModel> rooms) {
     final amount = parseMoney(_amount.text);
     if (amount == null || amount == 0) {
       setState(() => _error = 'Enter the amount.');
-      return;
+      return null;
+    }
+    if (_roomId == null) {
+      setState(() => _error = 'Choose the flat, room or space this was for.');
+      return null;
     }
     context.read<ManagementBloc>().add(AddExpense(ExpenseModel(
           id: '',
@@ -107,16 +107,40 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
           date: _date,
           description: _note.text.trim(),
         )));
+    final space = rooms.where((room) => room.roomId == _roomId).firstOrNull;
+    return '${formatMoney(amount)} ${_categoryName(_type)}'
+        '${space == null ? '' : ' for ${space.displayName(rooms)}'}';
+  }
+
+  void _save(List<RoomModel> rooms) {
+    final saved = _record(rooms);
+    if (saved == null) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     Navigator.pop(context);
-    messenger?.showSnackBar(const SnackBar(content: Text('Expense added.')));
+    final total = _addedCount + 1;
+    messenger?.showSnackBar(SnackBar(
+        content: Text(
+            total == 1 ? 'Expense added: $saved.' : '$total expenses added.')));
+  }
+
+  /// Keeps the space, category and date for the next bill.
+  void _saveAndContinue(List<RoomModel> rooms) {
+    final saved = _record(rooms);
+    if (saved == null) return;
+    setState(() {
+      _added = 'Added $saved. Enter the next one.';
+      _addedCount++;
+      _amount.clear();
+      _note.clear();
+      _error = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) =>
       BlocBuilder<ManagementBloc, ManagementState>(builder: (context, state) {
         final data = state is ManagementLoaded ? state : null;
-        final buildings = data?.buildings ?? const [];
+        final buildings = data?.buildings ?? const <BuildingModel>[];
         final rooms = data?.rooms ?? <RoomModel>[];
         final chosen =
             rooms.where((room) => room.roomId == _roomId).firstOrNull;
@@ -124,120 +148,91 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
             (buildings.length == 1 ? buildings.first.buildingId : null);
         final spaces = _spaces(rooms, _buildingId);
         final amount = parseMoney(_amount.text);
+        final building = buildings
+            .where((value) => value.buildingId == chosen?.buildingId)
+            .firstOrNull;
 
         return FormSheet(
           title: 'Add expense',
-          subtitle: 'Costs for a flat, room or space.',
+          subtitle: 'A bill or cost for a flat, room or space.',
           summary: chosen == null || amount == null || amount == 0
-              ? null
+              ? _added
               : '${formatMoney(amount)} · ${_categoryName(_type)} · '
                   '${chosen.displayName(rooms)} · '
                   '${DateFormat('d MMM yyyy').format(_date)}',
           error: _error,
-          actionLabel: 'Add expense',
-          onAction: _save,
+          actionLabel: _addedCount == 0 ? 'Add expense' : 'Add and finish',
+          onAction: () => _save(rooms),
+          secondaryLabel: 'Save and add another',
+          onSecondary: () => _saveAndContinue(rooms),
           children: [
-            FormSection(
-                title: 'For',
-                hint: 'A flat\'s expenses count towards every room in it.',
-                children: [
-                  DropdownButtonFormField<String>(
-                    key: ValueKey('building/$_buildingId'),
-                    initialValue: _buildingId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                        labelText: 'Building',
-                        prefixIcon: Icon(CupertinoIcons.building_2_fill)),
-                    items: [
-                      for (final building in buildings)
-                        DropdownMenuItem<String>(
-                            value: building.buildingId,
-                            child: Text(building.buildingName))
-                    ],
-                    onChanged: (value) => setState(() {
-                      _buildingId = value;
-                      _roomId = null;
-                      _error = null;
-                    }),
-                  ),
-                  if (_buildingId != null)
-                    DropdownButtonFormField<String>(
-                      key: ValueKey('space/$_buildingId/$_roomId'),
-                      initialValue: spaces.any((room) => room.roomId == _roomId)
-                          ? _roomId
-                          : null,
-                      isExpanded: true,
-                      itemHeight: null,
-                      hint: Text(spaces.isEmpty
-                          ? 'No rooms in this building yet'
-                          : 'Choose a flat, room or space'),
-                      decoration: const InputDecoration(
-                          labelText: 'Flat, room or space',
-                          prefixIcon: Icon(CupertinoIcons.rectangle_split_3x1)),
-                      selectedItemBuilder: (_) => [
-                        for (final room in spaces)
-                          Text(room.displayName(rooms),
-                              overflow: TextOverflow.ellipsis),
-                      ],
-                      items: [
-                        for (final room in spaces)
-                          DropdownMenuItem(
-                            value: room.roomId,
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                  left: room.isSubroom ? 20 : 0),
-                              child: Row(children: [
-                                Icon(
-                                    room.isFlat
-                                        ? CupertinoIcons.building_2_fill
-                                        : room.isSubroom
-                                            ? CupertinoIcons
-                                                .arrow_turn_down_right
-                                            : Icons.meeting_room_outlined,
-                                    size: 16),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                    child: Text(
-                                        room.isSubroom
-                                            ? room.displayName([room])
-                                            : room.displayName(rooms),
-                                        softWrap: true)),
-                              ]),
-                            ),
-                          ),
-                      ],
-                      onChanged: (value) => setState(() {
-                        _roomId = value;
-                        _error = null;
-                      }),
-                    ),
-                ]),
-            FormSection(title: 'Category', children: [
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final (type, icon) in _categories)
-                  ChoiceChip(
-                    key: ValueKey('category-${type.name}'),
-                    avatar: Icon(icon, size: 16),
-                    label: Text(_categoryName(type)),
-                    selected: _type == type,
-                    onSelected: (_) => setState(() => _type = type),
-                  ),
-              ]),
-            ]),
-            FormSection(title: 'Details', children: [
+            FormSection(title: 'How much', children: [
               MoneyField(
                   controller: _amount,
                   label: 'Amount',
-                  onChanged: (_) => setState(() => _error = null)),
-              InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: _pickDate,
-                child: InputDecorator(
-                  decoration: const InputDecoration(
-                      labelText: 'Date',
-                      prefixIcon: Icon(CupertinoIcons.calendar)),
-                  child: Text(DateFormat('d MMM yyyy').format(_date)),
-                ),
+                  onChanged: (_) => setState(() {
+                        _error = null;
+                        _added = null;
+                      })),
+            ]),
+            FormSection(
+                title: 'Category',
+                hint: _categories.firstWhere((c) => c.$1 == _type).$3,
+                children: [
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final (type, icon, _) in _categories)
+                      ChoiceChip(
+                        key: ValueKey('category-${type.name}'),
+                        avatar: Icon(icon, size: 16),
+                        label: Text(_categoryName(type)),
+                        selected: _type == type,
+                        onSelected: (_) => setState(() => _type = type),
+                      ),
+                  ]),
+                ]),
+            FormSection(
+                title: 'For',
+                hint: chosen?.isFlat == true
+                    ? 'A flat\'s expenses count towards every room in it.'
+                    : null,
+                children: [
+                  if (chosen != null && !_changingSpace)
+                    _ChosenSpace(
+                      title: chosen.displayName(rooms),
+                      place: building?.buildingName,
+                      isFlat: chosen.isFlat,
+                      onChange: () => setState(() => _changingSpace = true),
+                    )
+                  else ...[
+                    if (buildings.length > 1)
+                      Wrap(spacing: 8, runSpacing: 8, children: [
+                        for (final value in buildings)
+                          ChoiceChip(
+                            key: ValueKey('building-${value.buildingId}'),
+                            label: Text(value.buildingName),
+                            selected: value.buildingId == _buildingId,
+                            onSelected: (_) => setState(() {
+                              _buildingId = value.buildingId;
+                              _roomId = null;
+                              _error = null;
+                            }),
+                          ),
+                      ]),
+                    if (_buildingId != null)
+                      _spacePicker(spaces, rooms)
+                    else if (buildings.isEmpty)
+                      const Text('Add a building and rooms first.',
+                          style: TextStyle(color: AppTheme.errorColor)),
+                  ],
+                ]),
+            FormSection(title: 'When', children: [
+              QuickDateField(
+                label: 'Paid on',
+                value: _date,
+                shortcuts: const {0: 'Today', -1: 'Yesterday'},
+                firstDate: DateTime(2020),
+                lastDate: DateTime.now().add(const Duration(days: 365)),
+                onChanged: (date) => setState(() => _date = date),
               ),
               TextField(
                 controller: _note,
@@ -253,4 +248,97 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
           ],
         );
       });
+
+  Widget _spacePicker(List<RoomModel> spaces, List<RoomModel> rooms) =>
+      DropdownButtonFormField<String>(
+        key: ValueKey('space/$_buildingId/$_roomId'),
+        initialValue:
+            spaces.any((room) => room.roomId == _roomId) ? _roomId : null,
+        isExpanded: true,
+        itemHeight: null,
+        hint: Text(spaces.isEmpty
+            ? 'No rooms in this building yet'
+            : 'Choose a flat, room or space'),
+        decoration: const InputDecoration(
+            labelText: 'Flat, room or space',
+            prefixIcon: Icon(CupertinoIcons.rectangle_split_3x1)),
+        selectedItemBuilder: (_) => [
+          for (final room in spaces)
+            Text(room.displayName(rooms), overflow: TextOverflow.ellipsis),
+        ],
+        items: [
+          for (final room in spaces)
+            DropdownMenuItem(
+              value: room.roomId,
+              child: Padding(
+                padding: EdgeInsets.only(left: room.isSubroom ? 20 : 0),
+                child: Row(children: [
+                  Icon(
+                      room.isFlat
+                          ? CupertinoIcons.building_2_fill
+                          : room.isSubroom
+                              ? CupertinoIcons.arrow_turn_down_right
+                              : Icons.meeting_room_outlined,
+                      size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(
+                          room.isSubroom
+                              ? room.displayName([room])
+                              : room.displayName(rooms),
+                          softWrap: true)),
+                ]),
+              ),
+            ),
+        ],
+        onChanged: (value) => setState(() {
+          _roomId = value;
+          _changingSpace = false;
+          _error = null;
+        }),
+      );
+}
+
+/// The space the expense is for, with a way to pick another.
+class _ChosenSpace extends StatelessWidget {
+  final String title;
+  final String? place;
+  final bool isFlat;
+  final VoidCallback onChange;
+  const _ChosenSpace(
+      {required this.title,
+      required this.place,
+      required this.isFlat,
+      required this.onChange});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+        decoration: BoxDecoration(
+          color: AppTheme.primaryColor.withValues(alpha: .06),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.primaryColor),
+        ),
+        child: Row(children: [
+          Icon(
+              isFlat
+                  ? CupertinoIcons.building_2_fill
+                  : Icons.meeting_room_outlined,
+              color: AppTheme.primaryColor),
+          const SizedBox(width: 12),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, color: AppTheme.textColor)),
+              if (place != null)
+                Text(place!,
+                    style: const TextStyle(
+                        fontSize: 13, color: AppTheme.secondaryTextColor)),
+            ]),
+          ),
+          TextButton(onPressed: onChange, child: const Text('Change')),
+        ]),
+      );
 }

@@ -71,7 +71,7 @@ Future<RecordingBloc> pumpForm(WidgetTester tester, {String? roomId}) async {
 void main() {
   testWidgets('lists flats with their spaces, in order', (tester) async {
     await pumpForm(tester);
-    await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
     await tester.pumpAndSettle();
     final labels = tester
         .widgetList<Text>(find.descendant(
@@ -87,20 +87,20 @@ void main() {
     final bloc = await pumpForm(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Add expense'));
     await tester.pump();
+    expect(find.text('Enter the amount.'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, 'Amount'), '320.50');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add expense'));
+    await tester.pump();
     expect(find.text('Choose the flat, room or space this was for.'),
         findsOneWidget);
 
-    await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Flat 101').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('category-sewa')));
     await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Add expense'));
-    await tester.pump();
-    expect(find.text('Enter the amount.'), findsOneWidget);
-
-    await tester.enterText(find.widgetWithText(TextField, 'Amount'), '320.50');
     await tester.enterText(find.widgetWithText(TextField, 'Note'), 'Nov bill');
     await tester.pump();
     expect(
@@ -114,7 +114,42 @@ void main() {
     expect(expense.expenseType, ExpenseType.sewa);
     expect(expense.amount, 320.5);
     expect(expense.description, 'Nov bill');
-    expect(find.text('Expense added.'), findsOneWidget);
+    expect(find.textContaining('Expense added'), findsOneWidget);
+  });
+
+  testWidgets('save and add another keeps the space for the next bill',
+      (tester) async {
+    final bloc = await pumpForm(tester, roomId: 'p1');
+    await tester.enterText(find.widgetWithText(TextField, 'Amount'), '75');
+    await tester.tap(find.text('Save and add another'));
+    await tester.pump();
+    expect(find.textContaining('Added AED 75'), findsOneWidget);
+    expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Amount'))
+            .controller!
+            .text,
+        isEmpty);
+    await tester.enterText(find.widgetWithText(TextField, 'Amount'), '40');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add and finish'));
+    await tester.pumpAndSettle();
+    final saved = bloc.events.whereType<AddExpense>().toList();
+    expect(saved.map((e) => e.expense.amount), [75, 40]);
+    expect(saved.map((e) => e.expense.roomId).toSet(), {'p1'});
+    expect(find.text('2 expenses added.'), findsOneWidget);
+  });
+
+  testWidgets('date shortcuts set today or yesterday', (tester) async {
+    final bloc = await pumpForm(tester, roomId: 'p1');
+    await tester.enterText(find.widgetWithText(TextField, 'Amount'), '10');
+    await tester.ensureVisible(find.text('Yesterday'));
+    await tester.tap(find.text('Yesterday'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Add expense'));
+    await tester.pumpAndSettle();
+    final today = DateUtils.dateOnly(DateTime.now());
+    expect(bloc.events.whereType<AddExpense>().single.expense.date,
+        today.subtract(const Duration(days: 1)));
   });
 
   testWidgets('opened from a room, the space is already chosen',
