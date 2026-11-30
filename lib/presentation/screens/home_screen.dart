@@ -14,7 +14,7 @@ class HomeScreen extends StatelessWidget {
       return 2;
     }
     if (path == '/tenants' || path == '/bookings') return 3;
-    if (path == '/settings') return 4;
+    if (path == '/settings' || path == '/reports') return 4;
     if (path == '/rooms' || path.startsWith('/rooms/')) return 1;
     return 0;
   }

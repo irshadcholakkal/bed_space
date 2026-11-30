@@ -24,7 +24,8 @@ void showAddRoomDialog(BuildContext context,
               AddRoomForm(parentRoom: parentRoom, initialType: initialType)));
 }
 
-const _types = <ChoiceOption<RoomType>>[
+/// Room types as picture cards (shared with the edit form).
+const roomTypeChoices = <ChoiceOption<RoomType>>[
   ChoiceOption(RoomType.bedspace, CupertinoIcons.bed_double, 'Bedspace',
       'Shared room, rented per bed'),
   ChoiceOption(RoomType.partition, CupertinoIcons.square_split_2x1, 'Partition',
@@ -255,7 +256,7 @@ class _AddRoomFormState extends State<AddRoomForm> {
             FormSection(title: 'Type', children: [
               ChoiceCards<RoomType>(
                 options: [
-                  for (final option in _types)
+                  for (final option in roomTypeChoices)
                     // A flat sits directly in a building.
                     if (option.value != RoomType.flat || _parentId == null)
                       option

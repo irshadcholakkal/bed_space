@@ -147,4 +147,56 @@ void main() {
     expect(m.tenants.map((t) => t.tenant.tenantId), ['left']);
     expect(m.expected, 500);
   });
+
+  test('a monthly discount lowers the rent owed, prorated in part months', () {
+    final full = tenant('a').copyWith(monthlyDiscount: 100);
+    expect(BillingSnapshot.rentForMonth(full, DateTime(2026, 11)), 900);
+    expect(BillingSnapshot.fullRentForMonth(full, DateTime(2026, 11)), 1000);
+    // Joined on the 16th of a 30-day month: 15 days of 30.
+    final half = tenant('b', joined: DateTime(2026, 11, 16))
+        .copyWith(monthlyDiscount: 100);
+    expect(BillingSnapshot.rentForMonth(half, DateTime(2026, 11)),
+        closeTo(450, 0.001));
+  });
+
+  test('a discount given with a payment settles rent without counting as cash',
+      () {
+    final m = build([
+      tenant('a'),
+      tenant('b').copyWith(monthlyDiscount: 200),
+    ], [
+      PaymentModel(
+          tenantId: 'a',
+          amount: 900,
+          discount: 100,
+          paymentMonth: '2026-11',
+          paidDate: DateTime(2026, 11, 3)),
+      pay('b', 500),
+    ]);
+    final a = m.tenants.singleWhere((t) => t.tenant.tenantId == 'a');
+    final b = m.tenants.singleWhere((t) => t.tenant.tenantId == 'b');
+    expect([a.status, a.rentAmount, a.discount, a.balance],
+        [PaymentStatus.paid, 900, 100, 0]);
+    expect([b.status, b.rentAmount, b.fullRent, b.discount, b.balance],
+        [PaymentStatus.partial, 800, 1000, 200, 300]);
+    expect(m.collected, 1400); // money only
+    expect(m.expected, 1700); // rent after discounts
+    expect(m.discounts, 300);
+    expect(m.outstanding, 300);
+  });
+
+  test('discounts are read from and written to the sheet columns', () {
+    final p = PaymentModel.fromJson({
+      'tenant_id': 'a',
+      'amount': '900',
+      'payment_month': '2026-11',
+      'paid_date': '2026-11-03',
+      'discount': '100',
+    });
+    expect([p.discount, p.settled, p.toJson()['discount']], [100, 1000, 100]);
+    expect(PaymentModel.fromJson({'discount': ''}).discount, 0);
+    final t = TenantModel.fromJson({'monthly_discount': '150'});
+    expect([t.monthlyDiscount, t.toJson()['monthly_discount']], [150, 150]);
+    expect(TenantModel.fromJson({}).monthlyDiscount, 0);
+  });
 }

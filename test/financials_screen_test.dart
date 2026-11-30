@@ -82,22 +82,55 @@ void main() {
             scrollable: find.byType(Scrollable).first);
 
     // Summary: every total comes from the same payments.
-    expect(find.text('AED 1,400'), findsWidgets); // collected and profit
-    expect(find.textContaining('Rent due: AED 3,000', findRichText: true),
-        findsOneWidget);
-    expect(find.textContaining('Outstanding: AED 1,600', findRichText: true),
-        findsOneWidget);
-    expect(find.textContaining('47% of this month'), findsOneWidget);
+    String text(String key) =>
+        tester.widget<Text>(find.byKey(ValueKey(key))).data!;
+    expect(text('financials-collected'), 'AED 1,400');
+    expect(text('financials-expected'), 'of AED 3,000 due');
+    expect(text('financials-outstanding'), 'AED 1,600 still to collect');
+    expect(text('financials-profit'), 'AED 1,400');
+    expect(find.text('47% collected'), findsOneWidget);
 
     if (_now.day > 1) {
-      expect(find.textContaining('OVERDUE · 1 · AED 1,000'), findsOneWidget);
+      expect(find.text('Overdue · 1'), findsOneWidget);
       expect(find.textContaining('Overdue since'), findsOneWidget);
     }
     await reach('Paid AED 400 of AED 1,000');
-    expect(find.textContaining('PARTIALLY PAID · 1 · AED 600'), findsOneWidget);
-    expect(find.text('AED 600'), findsOneWidget); // left to pay
+    expect(find.text('Partially paid · 1'), findsOneWidget);
+    expect(find.text('AED 600'), findsWidgets); // left to pay, section total
     await reach('Paid in full');
-    expect(find.textContaining('PAID · 1 · AED 1,000'), findsWidgets);
+    expect(find.text('Paid · 1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Tapping a tenant offers every action for them.
+    await tester.tap(find.text('Partial Person'));
+    await tester.pumpAndSettle();
+    expect(find.text('Record payment'), findsOneWidget);
+    expect(find.text('Send reminder'), findsOneWidget);
+    expect(find.text('Invoice & receipts'), findsOneWidget);
+    expect(find.text('Moved in'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Recording a payment: a discount lowers the suggested amount, and the
+    // sheet says what the payment does to the month.
+    await tester.tap(find.text('Record payment'));
+    await tester.pumpAndSettle();
+    String field(String key) =>
+        tester.widget<TextField>(find.byKey(ValueKey(key))).controller!.text;
+    String outcome() => tester
+        .widget<Text>(find.byKey(const ValueKey('payment-outcome')))
+        .data!;
+    expect(field('payment-amount'), '600');
+    expect(outcome(), 'This settles the month in full');
+    await tester.enterText(
+        find.byKey(const ValueKey('payment-discount')), '100');
+    await tester.pump();
+    expect(field('payment-amount'), '500');
+    expect(outcome(), 'This settles the month in full');
+    await tester.enterText(find.byKey(const ValueKey('payment-amount')), '300');
+    await tester.pump();
+    expect(outcome(), 'AED 200 will still be left to pay');
+    expect(find.text('Payment received on'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

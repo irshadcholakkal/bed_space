@@ -387,6 +387,16 @@ String formatMoney(double value) => value == value.roundToDouble()
     ? 'AED ${value.toStringAsFixed(0).replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}'
     : 'AED ${value.toStringAsFixed(2)}';
 
+/// Helper text for a monthly discount field: what the tenant pays after it.
+String discountHelper(double? rent, String discountText) {
+  final discount = parseMoney(discountText) ?? 0;
+  if (rent == null || rent <= 0 || discount <= 0) {
+    return 'Optional · taken off the rent every month';
+  }
+  if (discount >= rent) return 'Must be less than the rent';
+  return 'They pay ${formatMoney(rent - discount)} a month';
+}
+
 /// A date with one-tap shortcuts ("Today", "Yesterday"…) and a calendar for
 /// anything else.
 class QuickDateField extends StatelessWidget {

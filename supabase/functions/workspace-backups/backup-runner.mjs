@@ -11,6 +11,11 @@ export const RECONNECT =
   'Google access has expired. Reconnect Google in Settings, then choose Back up now.';
 export const COPY_FAILED =
   'Google Drive did not accept the backup. Bedspace will try again within an hour.';
+export const SERVER_SETUP =
+  'Backups are not configured correctly on the server (Google OAuth client or token key). Reconnecting will not help; check the workspace-backups function logs.';
+
+/// Errors that are a server setup problem rather than expired access.
+const setupErrors = new Set(['GoogleClientError', 'VaultKeyError']);
 
 /// True while a run started within [RUNNING_WINDOW] has not finished.
 export function isRunning(backup, now = Date.now()) {
@@ -51,7 +56,12 @@ export async function runBackup({ backup, getAccess, copy, save, now = Date.now 
   let token;
   try {
     token = await getAccess(backup.google_email);
-  } catch {
+  } catch (error) {
+    console.error('Backup: Google access failed', error);
+    if (setupErrors.has(error?.constructor?.name)) {
+      await save({ last_error: SERVER_SETUP });
+      return { ok: false, error: SERVER_SETUP };
+    }
     await save({ last_error: RECONNECT });
     return { ok: false, error: RECONNECT, reconnect: true };
   }
@@ -68,6 +78,7 @@ export async function runBackup({ backup, getAccess, copy, save, now = Date.now 
     await save(fields);
     return { ok: true, ...fields };
   } catch (error) {
+    console.error('Backup: copying to the Backup spreadsheet failed', error);
     // Messages from the copy step that are written for people are kept.
     const message = error?.readable ? error.message : COPY_FAILED;
     await save({ last_error: message });

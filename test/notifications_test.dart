@@ -174,8 +174,7 @@ void main() {
       final month = DateTime.now();
       final key = '${month.year}-${month.month.toString().padLeft(2, '0')}';
       final last = DateTime(month.year, month.month - 1);
-      final lastKey =
-          '${last.year}-${last.month.toString().padLeft(2, '0')}';
+      final lastKey = '${last.year}-${last.month.toString().padLeft(2, '0')}';
       // Due on the 1st and unpaid: overdue (or due today on the 1st).
       data = ManagementLoaded(tenants: [
         tenant('a', 'Ali', dueDay: 1),

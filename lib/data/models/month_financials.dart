@@ -23,7 +23,13 @@ double _money(double value) => (value * 100).roundToDouble() / 100;
 class TenantPaymentStatus {
   final TenantModel tenant;
   final double paidAmount;
+
+  /// Rent to be paid in money this month, after discounts.
   final double rentAmount;
+
+  /// Rent before discounts, and the discounts given (monthly and one-off).
+  final double fullRent;
+  final double discount;
   final PaymentStatus status;
   final DateTime? paidDate;
   final DateTime dueDate;
@@ -34,6 +40,8 @@ class TenantPaymentStatus {
     required this.tenant,
     required this.paidAmount,
     required this.rentAmount,
+    this.fullRent = 0,
+    this.discount = 0,
     required this.status,
     required this.dueDate,
     this.paidDate,
@@ -74,6 +82,9 @@ class MonthFinancials {
   final List<ExpenseModel> monthExpenses;
   final Map<String, double> roomTotals;
 
+  /// Rent waived this month: monthly discounts plus one-off discounts.
+  final double discounts;
+
   const MonthFinancials({
     required this.month,
     required this.tenants,
@@ -85,6 +96,7 @@ class MonthFinancials {
     required this.refunds,
     required this.monthExpenses,
     required this.roomTotals,
+    this.discounts = 0,
   });
 
   /// Collected minus refunds given back.
@@ -130,7 +142,7 @@ class MonthFinancials {
       final rent = _money(bill.rent);
       final paid = _money(bill.paid);
       // Not living here this month and nothing paid: nothing to show.
-      if (rent <= 0 && paid <= 0) continue;
+      if (bill.fullRent <= 0 && paid <= 0) continue;
       final status = paid >= rent
           ? PaymentStatus.paid
           : paid > 0
@@ -143,6 +155,8 @@ class MonthFinancials {
         tenant: tenant,
         paidAmount: paid,
         rentAmount: rent,
+        fullRent: _money(bill.fullRent),
+        discount: _money(bill.discount),
         status: status,
         dueDate: bill.dueDate,
         paidDate: bill.payments.isEmpty
@@ -197,6 +211,7 @@ class MonthFinancials {
           .map((e) => e.amount)),
       monthExpenses: monthExpenses,
       roomTotals: roomTotals,
+      discounts: sum(statuses.map((t) => t.discount)),
     );
   }
 }

@@ -21,9 +21,11 @@ typedef SaveFile = Future<bool> Function(String fileName, Uint8List bytes);
 /// Lets the person choose a recovery file. Replaceable in tests.
 typedef PickFile = Future<(String name, Uint8List bytes)?> Function();
 
-Future<bool> _saveWithPicker(String fileName, Uint8List bytes) async {
-  final path = await FilePicker.platform.saveFile(
-      dialogTitle: 'Save workspace data', fileName: fileName, bytes: bytes);
+/// Saves through the system dialog; the browser downloads straight away.
+Future<bool> saveFileWithPicker(String fileName, Uint8List bytes,
+    {String dialogTitle = 'Save workspace data'}) async {
+  final path = await FilePicker.platform
+      .saveFile(dialogTitle: dialogTitle, fileName: fileName, bytes: bytes);
   // The browser downloads directly and returns no path.
   return kIsWeb || path != null;
 }
@@ -71,7 +73,7 @@ class WorkspaceDataTile extends StatelessWidget {
           builder: (_) => WorkspaceDataSheet(
             service: service ?? WorkspaceDataService(sheetId),
             repository: context.read<ManagementRepository>(),
-            save: save ?? _saveWithPicker,
+            save: save ?? saveFileWithPicker,
             pick: pick ?? _pickWithPicker,
           ),
         ),

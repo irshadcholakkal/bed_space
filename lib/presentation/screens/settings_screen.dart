@@ -231,6 +231,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (saas) const WorkspaceBackupTile(),
                     if (saas) WorkspaceDataTile(sheetId: sheetId),
                   ]),
+                if (sheetId != null)
+                  _section('Reports', [
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.chart_bar_square),
+                      title: const Text('Generate a report'),
+                      subtitle: const Text(
+                          'Rent, payments and expenses for any month, year or dates'),
+                      trailing:
+                          const Icon(CupertinoIcons.chevron_right, size: 16),
+                      onTap: () => context.push('/reports'),
+                    ),
+                  ]),
                 if (saas)
                   _section('Team', [
                     if (sheetId != null)

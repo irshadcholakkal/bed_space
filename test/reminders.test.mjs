@@ -94,3 +94,21 @@ test('local time follows the owner time zone', () => {
   assert.deepEqual(localToday(now, 'Asia/Dubai'), [2026, 12, 1]);
   assert.equal(localHour(now, 'Asia/Dubai'), 1);
 });
+
+test('monthly and one-off discounts lower what reminders ask for', () => {
+  assert.equal(rentForMonth({ rent_amount: 1000, monthly_discount: 100, joining_date: '2026-01-01' }, 2026, 11), 900);
+  const header = ['payment_id', 'tenant_id', 'amount', 'payment_month', 'paid_date', 'discount'];
+  const reminders = workspaceReminders({
+    tabs: {
+      Tenants: [[...tenantHeader, 'monthly_discount'],
+        [...tenant('a', 'Ali', 5), 200], [...tenant('b', 'Bea', 5), ''], [...tenant('c', 'Cem', 5), '']],
+      Payments: [header,
+        ['p1', 'a', 500, '2026-11', '2026-11-02', ''],
+        ['p2', 'b', 900, '2026-11', '2026-11-02', 100], // settled with a discount
+        ['p3', 'c', 500, '2026-11', '2026-11-02', 100]],
+      Bookings: [['booking_id']],
+    },
+    today: [2026, 11, 20],
+  }).filter((r) => r.month === '2026-11');
+  assert.deepEqual(reminders.map((r) => [r.tenant, r.balance]).sort(), [['Ali', 300], ['Cem', 400]]);
+});

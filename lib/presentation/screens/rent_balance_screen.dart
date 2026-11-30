@@ -14,6 +14,7 @@ import '../widgets/sharing_actions.dart';
 import '../../data/models/billing_snapshot.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
+import '../widgets/form_sheet.dart' show parseMoney;
 
 class RentBalanceScreen extends StatefulWidget {
   final String tenantId;
@@ -371,9 +372,10 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
       // Calculate total paid for this month
       final monthPayments =
           allPayments.where((p) => p.paymentMonth == monthKey).toList();
+      // Discounts given with payments settle rent like money does.
       final totalPaid = monthPayments.fold<double>(
         0,
-        (sum, p) => sum + p.amount,
+        (sum, p) => sum + p.settled,
       );
 
       // Calculate balance for this month
@@ -690,6 +692,7 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
   void _showAddPaymentDialog(BuildContext context) {
     final managementBloc = context.read<ManagementBloc>();
     final amountController = TextEditingController();
+    final discountController = TextEditingController();
     DateTime selectedDate = DateTime.now();
     String selectedMonth =
         '${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}';
@@ -747,6 +750,17 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Payment Amount',
                         prefixIcon: Icon(CupertinoIcons.money_dollar_circle),
+                      ),
+                      keyboardType: TextInputType.number,
+                      enabled: !isSubmitting,
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: discountController,
+                      decoration: const InputDecoration(
+                        labelText: 'Discount (optional)',
+                        helperText: 'Rent waived for this month, not received',
+                        prefixIcon: Icon(CupertinoIcons.tag),
                       ),
                       keyboardType: TextInputType.number,
                       enabled: !isSubmitting,
@@ -824,7 +838,11 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
                       onPressed: isSubmitting
                           ? null
                           : () async {
-                              if (amountController.text.isEmpty) return;
+                              final amount =
+                                  parseMoney(amountController.text) ?? 0;
+                              final discount =
+                                  parseMoney(discountController.text) ?? 0;
+                              if (amount <= 0 && discount <= 0) return;
 
                               setState(() {
                                 isSubmitting = true;
@@ -832,8 +850,8 @@ class _RentBalanceScreenState extends State<RentBalanceScreen> {
 
                               final payment = PaymentModel(
                                 tenantId: widget.tenantId,
-                                amount:
-                                    double.tryParse(amountController.text) ?? 0,
+                                amount: amount,
+                                discount: discount,
                                 paymentMonth: selectedMonth,
                                 paidDate: selectedDate,
                               );

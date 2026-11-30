@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -31,10 +32,191 @@ class WorkspaceReportFiles {
         WorkspaceReportFormat.word => _word(tables),
       };
 
+  /// Like [generate], but PDF and Word lay each table out in rows and
+  /// columns under a report [title], which suits summaries and statements.
+  static Future<Uint8List> generateTabular(
+    List<ReportTable> tables,
+    WorkspaceReportFormat format, {
+    required String title,
+    String? subtitle,
+  }) async =>
+      switch (format) {
+        WorkspaceReportFormat.csv => _csv(tables),
+        WorkspaceReportFormat.excel => _excel(tables),
+        WorkspaceReportFormat.pdf => await _tabularPdf(tables, title, subtitle),
+        WorkspaceReportFormat.word => _tabularWord(tables, title, subtitle),
+      };
+
+  static final _amount = NumberFormat('#,##0.00');
+
   static String _display(Object value, String heading) =>
       value is num && heading.endsWith('(AED)')
           ? value.toStringAsFixed(2)
           : value.toString();
+
+  /// Thousands separators for people reading, not for spreadsheets.
+  static String _readable(Object value, String heading) =>
+      value is num && heading.endsWith('(AED)')
+          ? _amount.format(value)
+          : value.toString();
+
+  static bool _isAmount(ReportTable table, int column) =>
+      table.headings[column].endsWith('(AED)') ||
+      (table.rows.isNotEmpty && table.rows.every((r) => r[column] is num));
+
+  static Future<Uint8List> _tabularPdf(
+      List<ReportTable> tables, String title, String? subtitle) async {
+    final font =
+        pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Regular.ttf'));
+    const ink = PdfColor.fromInt(0xFF222222);
+    const muted = PdfColor.fromInt(0xFF717171);
+    const head = PdfColor.fromInt(0xFF25465C);
+    const stripe = PdfColor.fromInt(0xFFF4F6F8);
+    final document = pw.Document(title: title);
+    for (final (index, table) in tables.indexed) {
+      final wide = table.headings.length > 7;
+      document.addPage(pw.MultiPage(
+        pageFormat: wide ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(32),
+        maxPages: 100000,
+        theme: pw.ThemeData.withFont(base: font, bold: font),
+        header: (context) => pw.Container(
+          margin: const pw.EdgeInsets.only(bottom: 14),
+          child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                if (index == 0 && context.pageNumber == 1) ...[
+                  pw.Text(title,
+                      style: const pw.TextStyle(fontSize: 20, color: ink)),
+                  if (subtitle != null)
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.only(top: 3),
+                        child: pw.Text(subtitle,
+                            style: const pw.TextStyle(
+                                fontSize: 10, color: muted))),
+                  pw.SizedBox(height: 14),
+                ],
+                pw.Text(table.title,
+                    style: const pw.TextStyle(fontSize: 14, color: head)),
+              ]),
+        ),
+        footer: (context) => pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text(title,
+                style: const pw.TextStyle(fontSize: 8, color: muted)),
+            pw.Text('Page ${context.pageNumber} of ${context.pagesCount}',
+                style: const pw.TextStyle(fontSize: 8, color: muted)),
+          ],
+        ),
+        build: (_) => [
+          if (table.rows.isEmpty)
+            pw.Text('Nothing in this period.',
+                style: const pw.TextStyle(color: muted)),
+          if (table.rows.isNotEmpty)
+            pw.TableHelper.fromTextArray(
+              headers: table.headings,
+              data: [
+                for (final row in table.rows)
+                  [
+                    for (final (column, value) in row.indexed)
+                      _readable(value, table.headings[column])
+                  ]
+              ],
+              border: null,
+              headerStyle:
+                  const pw.TextStyle(fontSize: 9, color: PdfColors.white),
+              headerDecoration: const pw.BoxDecoration(color: head),
+              cellStyle: const pw.TextStyle(fontSize: 9, color: ink),
+              cellPadding:
+                  const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+              oddRowDecoration: const pw.BoxDecoration(color: stripe),
+              cellAlignments: {
+                for (var c = 0; c < table.headings.length; c++)
+                  c: _isAmount(table, c)
+                      ? pw.Alignment.centerRight
+                      : pw.Alignment.centerLeft,
+              },
+              headerAlignments: {
+                for (var c = 0; c < table.headings.length; c++)
+                  c: _isAmount(table, c)
+                      ? pw.Alignment.centerRight
+                      : pw.Alignment.centerLeft,
+              },
+            ),
+        ],
+      ));
+    }
+    return document.save();
+  }
+
+  static Uint8List _tabularWord(
+      List<ReportTable> tables, String title, String? subtitle) {
+    final body = StringBuffer();
+    String run(String text,
+            {bool bold = false, int size = 20, String? color}) =>
+        '<w:r><w:rPr>${bold ? '<w:b/>' : ''}'
+        '${color == null ? '' : '<w:color w:val="$color"/>'}'
+        '<w:sz w:val="$size"/></w:rPr>'
+        '${text.split('\n').map((line) => '<w:t xml:space="preserve">${_xml(line)}</w:t>').join('<w:br/>')}</w:r>';
+    String cell(String text,
+            {bool header = false, bool right = false, bool shade = false}) =>
+        '<w:tc><w:tcPr>'
+        '${header ? '<w:shd w:val="clear" w:color="auto" w:fill="25465C"/>' : shade ? '<w:shd w:val="clear" w:color="auto" w:fill="F4F6F8"/>' : ''}'
+        '</w:tcPr><w:p><w:pPr><w:spacing w:before="40" w:after="40"/>'
+        '${right ? '<w:jc w:val="right"/>' : ''}</w:pPr>'
+        '${run(text, bold: header, size: 18, color: header ? 'FFFFFF' : null)}</w:p></w:tc>';
+
+    body.write('<w:p>${run(title, bold: true, size: 36)}</w:p>');
+    if (subtitle != null) {
+      body.write('<w:p>${run(subtitle, size: 18, color: '717171')}</w:p>');
+    }
+    for (final table in tables) {
+      body.write(
+          '<w:p><w:pPr><w:keepNext/><w:spacing w:before="320" w:after="120"/>'
+          '<w:outlineLvl w:val="0"/></w:pPr>${run(table.title, bold: true, size: 28)}</w:p>');
+      if (table.rows.isEmpty) {
+        body.write('<w:p>${run('Nothing in this period.')}</w:p>');
+        continue;
+      }
+      final amounts = [
+        for (var c = 0; c < table.headings.length; c++) _isAmount(table, c)
+      ];
+      body.write('<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>'
+          '<w:tblBorders><w:bottom w:val="single" w:sz="4" w:color="DDDDDD"/>'
+          '<w:insideH w:val="single" w:sz="4" w:color="EEEEEE"/></w:tblBorders>'
+          '</w:tblPr>');
+      body.write('<w:tr><w:trPr><w:tblHeader/></w:trPr>');
+      for (final (c, heading) in table.headings.indexed) {
+        body.write(cell(heading, header: true, right: amounts[c]));
+      }
+      body.write('</w:tr>');
+      for (final (r, row) in table.rows.indexed) {
+        body.write('<w:tr><w:trPr><w:cantSplit/></w:trPr>');
+        for (final (c, value) in row.indexed) {
+          body.write(cell(_readable(value, table.headings[c]),
+              right: amounts[c], shade: r.isOdd));
+        }
+        body.write('</w:tr>');
+      }
+      body.write('</w:tbl>');
+    }
+    final wide = tables.any((t) => t.headings.length > 7);
+    final page = wide
+        ? '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>'
+        : '<w:pgSz w:w="11906" w:h="16838"/>';
+    return _package({
+      '[Content_Types].xml':
+          _types(_part('word/document.xml', 'wordprocessingml.document.main')),
+      '_rels/.rels': _rootRelationship('word/document.xml'),
+      'word/document.xml':
+          '<w:document xmlns:w="$_wordprocessing"><w:body>$body'
+              '<w:sectPr>$page'
+              '<w:pgMar w:top="900" w:right="900" w:bottom="900" w:left="900" '
+              'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>'
+              '</w:body></w:document>',
+    });
+  }
 
   static Uint8List _csv(List<ReportTable> tables) {
     // A single rectangular CSV, with the category in the first column.

@@ -8,8 +8,8 @@ const headers = {
     "room_id building_id room_number total_capacity lower_beds_count upper_beds_count lower_bed_rent upper_bed_rent utility_cost_monthly monthly_rent parent_room_id available media_json room_type",
   Beds: "bed_id room_id bed_type status",
   Tenants:
-    "tenant_id tenant_name phone building_id room_id bed_id rent_amount advance_amount joining_date rent_due_day active checkout_date",
-  Payments: "payment_id tenant_id amount payment_month paid_date",
+    "tenant_id tenant_name phone building_id room_id bed_id rent_amount advance_amount joining_date rent_due_day active checkout_date monthly_discount",
+  Payments: "payment_id tenant_id amount payment_month paid_date discount",
   Expenses: "id room_id expense_type amount date description tenant_id",
   Bookings:
     "booking_id tenant_name phone building_id room_id bed_id move_in_date rent_amount advance_amount rent_paid payment_date rent_due_day status refund_amount",
@@ -44,7 +44,15 @@ async function google<T>(url: string, token: string, body?: object) {
     signal: AbortSignal.timeout(30000),
   });
   if (!response.ok) {
-    throw new Error(`Google request failed (${response.status})`);
+    // Google's own reason (e.g. "Google Drive API has not been used in project
+    // ..." or "insufficientPermissions") goes to the function logs.
+    const detail = await response.json().catch(() => ({}));
+    const reason = String(detail?.error?.message ?? "").slice(0, 300);
+    const path = new URL(url).pathname;
+    throw Object.assign(
+      new Error(`Google request failed (${response.status}) ${path}: ${reason}`),
+      { status: response.status },
+    );
   }
   return await response.json() as T;
 }
@@ -251,19 +259,32 @@ export async function refreshBackup(
 ) {
   const tabs = await readTabs(source, token);
   const existing = await findBackup(owner, token);
-  const destination = existing ?? (await google<{ id: string }>(
-    `${drive}?fields=id&ignoreDefaultVisibility=true`,
-    token,
-    {
-      name: "Backup",
-      mimeType: spreadsheetMime,
-      parents: ["root"],
-      appProperties: { bedSpaceBackupOwner: owner },
-    },
-  )).id;
+  const destination = existing ?? await createBackupFile(owner, token);
   if (destination === source) {
     throw new RecoveryError("The backup cannot be the live workspace.");
   }
   await replaceTabs(destination, token, tabs, true);
   return destination;
+}
+
+/// Create the empty "Backup" spreadsheet in the owner's My Drive, tagged so
+/// findBackup can find it again (drive.file only sees files this app made).
+async function createBackupFile(owner: string, token: string) {
+  try {
+    const { id } = await google<{ id: string }>(`${drive}?fields=id`, token, {
+      name: "Backup",
+      mimeType: spreadsheetMime,
+      appProperties: { bedSpaceBackupOwner: owner },
+    });
+    if (!id) throw new Error("Google Drive returned no file id");
+    return id;
+  } catch (error) {
+    console.error("Creating the Backup spreadsheet failed", error);
+    if ((error as { status?: number }).status === 403) {
+      throw new RecoveryError(
+        "Google Drive would not create the Backup spreadsheet. Reconnect Google in Settings and allow Drive access, then choose Back up now.",
+      );
+    }
+    throw error;
+  }
 }

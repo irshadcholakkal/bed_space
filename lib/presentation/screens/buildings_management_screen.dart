@@ -3,12 +3,44 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../blocs/management/management_bloc.dart';
+import '../../data/models/bed_model.dart';
 import '../../data/models/building_model.dart';
 import '../theme/app_theme.dart';
 import '../widgets/add_building_form.dart';
 import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
 
+const _line = Color(0xFFEDEDED);
+
+/// One building's size and occupancy.
+class _Stats {
+  final int rooms, beds, occupied;
+  const _Stats(this.rooms, this.beds, this.occupied);
+}
+
+_Stats _statsFor(ManagementLoaded state, String? buildingId) {
+  final roomIds = {
+    for (final room in state.rooms)
+      if (room.buildingId == buildingId && !room.isFlat) room.roomId
+  };
+  final beds = state.beds.where((bed) => roomIds.contains(bed.roomId)).toList();
+  final taken = {
+    for (final tenant in state.tenants)
+      if (tenant.active) tenant.bedId
+  };
+  return _Stats(
+    state.rooms.where((room) => room.buildingId == buildingId).length,
+    beds.length,
+    beds
+        .where((bed) =>
+            bed.status == BedStatus.occupied || taken.contains(bed.bedId))
+        .length,
+  );
+}
+
+String _count(int n, String one) => '$n $one${n == 1 ? '' : 's'}';
+
+/// Buildings: a quiet list with occupancy; tap opens the building's rooms.
 class BuildingsManagementScreen extends StatelessWidget {
   const BuildingsManagementScreen({super.key});
 
@@ -17,152 +49,84 @@ class BuildingsManagementScreen extends StatelessWidget {
     return Scaffold(
       backgroundColor: AppTheme.backgroundColor,
       appBar: AppBar(
-        title: Text(
-          'Manage Buildings',
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: AppTheme.textColor,
-                fontWeight: FontWeight.bold,
-              ),
-        ),
+        title: const Text('Buildings'),
         backgroundColor: AppTheme.backgroundColor,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: false,
         actions: [
-          IconButton(
-            icon: const Icon(
-              CupertinoIcons.plus_circle,
-              color: AppTheme.primaryColor,
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: TextButton.icon(
+              onPressed: () => showAddBuildingDialog(context),
+              icon: const Icon(CupertinoIcons.add, size: 18),
+              label: const Text('Add'),
             ),
-            tooltip: 'Add Building',
-            onPressed: () => showAddBuildingDialog(context),
           ),
         ],
       ),
       body: BlocBuilder<ManagementBloc, ManagementState>(
         builder: (context, state) {
-          if (state is ManagementLoaded) {
-            if (state.isLoading && state.buildings.isEmpty) {
-              return const SkeletonList(header: false);
-            }
-
-            if (state.error != null && state.buildings.isEmpty) {
-              return PageError(
-                error: state.error,
-                onRetry: () =>
-                    context.read<ManagementBloc>().add(const LoadBuildings()),
-              );
-            }
-
-            if (state.buildings.isEmpty) {
-              return Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      CupertinoIcons.building_2_fill,
-                      size: 64,
-                      color: AppTheme.softGrey,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'No buildings found',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            color: AppTheme.softGrey,
-                          ),
-                    ),
-                    const SizedBox(height: 16),
-                    ElevatedButton.icon(
-                      onPressed: () => showAddBuildingDialog(context),
-                      icon: const Icon(CupertinoIcons.plus),
-                      label: const Text('Add Building'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primaryColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            return RefreshIndicator(
-              color: AppTheme.primaryColor,
-              onRefresh: () => refreshWorkspace(context),
-              child: ListView.builder(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(24),
-                itemCount: state.buildings.length,
-                itemBuilder: (context, index) {
-                  final building = state.buildings[index];
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 16),
-                    decoration: AppTheme.cardDecoration,
-                    child: ListTile(
-                      onTap: () =>
-                          context.push(Uri(path: '/rooms', queryParameters: {
-                        'building': building.buildingId ?? '',
-                      }).toString()),
-                      trailing: IconButton(
-                        tooltip: 'Edit building',
-                        onPressed: () =>
-                            _showEditBuildingDialog(context, building),
-                        icon: const Icon(CupertinoIcons.pencil),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 12,
-                      ),
-                      leading: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primaryColor.withValues(alpha: 0.1),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          CupertinoIcons.building_2_fill,
-                          color: AppTheme.primaryColor,
-                        ),
-                      ),
-                      title: Text(
-                        building.buildingName,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                          color: AppTheme.textColor,
-                        ),
-                      ),
-                      subtitle: Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              building.address,
-                              style: const TextStyle(
-                                color: AppTheme.secondaryTextColor,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Total Rooms: ${state.rooms.where((room) => room.buildingId == building.buildingId).length}',
-                              style: const TextStyle(
-                                color: AppTheme.secondaryTextColor,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
+          if (state is! ManagementLoaded) return const SizedBox.shrink();
+          if (state.isLoading && state.buildings.isEmpty) {
+            return const SkeletonList(header: false);
+          }
+          if (state.error != null && state.buildings.isEmpty) {
+            return PageError(
+              error: state.error,
+              onRetry: () =>
+                  context.read<ManagementBloc>().add(const LoadBuildings()),
             );
           }
+          if (state.buildings.isEmpty) return const _Empty();
 
-          return const SizedBox.shrink();
+          final stats = {
+            for (final building in state.buildings)
+              building.buildingId: _statsFor(state, building.buildingId)
+          };
+          final beds = stats.values.fold<int>(0, (sum, s) => sum + s.beds);
+          final occupied =
+              stats.values.fold<int>(0, (sum, s) => sum + s.occupied);
+
+          return RefreshIndicator(
+            color: AppTheme.primaryColor,
+            onRefresh: () => refreshWorkspace(context),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                  child: Text(
+                    '${_count(state.buildings.length, 'building')} · '
+                    '$occupied of ${_count(beds, 'bed')} occupied',
+                    key: const ValueKey('buildings-summary'),
+                    style: const TextStyle(
+                        color: AppTheme.secondaryTextColor, fontSize: 13),
+                  ),
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _line),
+                  ),
+                  child: Column(children: [
+                    for (var i = 0; i < state.buildings.length; i++) ...[
+                      if (i > 0)
+                        const Divider(height: 1, indent: 16, color: _line),
+                      _BuildingRow(
+                        building: state.buildings[i],
+                        stats: stats[state.buildings[i].buildingId]!,
+                        onEdit: () => _showEditBuildingDialog(
+                            context, state.buildings[i]),
+                      ),
+                    ],
+                  ]),
+                ),
+              ],
+            ),
+          );
         },
       ),
     );
@@ -171,200 +135,149 @@ class BuildingsManagementScreen extends StatelessWidget {
   static void showAddBuildingDialog(BuildContext context) =>
       showAddBuildingForm(context);
 
-  void _showEditBuildingDialog(BuildContext context, BuildingModel building) {
-    final managementBloc = context.read<ManagementBloc>();
-    final nameController = TextEditingController(text: building.buildingName);
-    final addressController = TextEditingController(text: building.address);
+  void _showEditBuildingDialog(BuildContext context, BuildingModel building) =>
+      showEditBuildingForm(context, building,
+          onDelete: () => _confirmDelete(context, building));
 
-    showModalBottomSheet(
+  /// A building with rooms cannot be deleted: its rooms and tenants would be
+  /// left without a building.
+  void _confirmDelete(BuildContext context, BuildingModel building) {
+    final bloc = context.read<ManagementBloc>();
+    final state = bloc.state;
+    final rooms = state is ManagementLoaded
+        ? state.rooms.where((r) => r.buildingId == building.buildingId).length
+        : 0;
+    showDialog<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => BlocProvider.value(
-        value: managementBloc,
-        child: Container(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(context).viewInsets.bottom,
-          ),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade300,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Edit Building',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.textColor,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(
-                        CupertinoIcons.trash,
-                        color: AppTheme.errorColor,
-                      ),
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _showDeleteConfirmation(context, building);
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Building Name',
-                    prefixIcon: Icon(CupertinoIcons.building_2_fill),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: addressController,
-                  decoration: const InputDecoration(
-                    labelText: 'Address',
-                    prefixIcon: Icon(CupertinoIcons.location),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                    'Room totals update automatically as you add or remove rooms.',
-                    style: TextStyle(color: AppTheme.secondaryTextColor)),
-                const SizedBox(height: 32),
-                ElevatedButton(
-                  onPressed: () {
-                    final updated = building.copyWith(
-                      buildingName: nameController.text,
-                      address: addressController.text,
-                    );
-                    managementBloc.add(UpdateBuilding(updated));
-                    Navigator.pop(context);
-                  },
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: const Text('Save Changes'),
-                ),
-                const SizedBox(height: 16),
-              ],
+      builder: (dialog) => AlertDialog(
+        title: Text(rooms > 0
+            ? "Can't delete ${building.buildingName}"
+            : 'Delete ${building.buildingName}?'),
+        content: Text(rooms > 0
+            ? 'It still has ${_count(rooms, 'room')}. Delete or move them on '
+                'the Rooms page first.'
+            : 'This removes the building. It cannot be undone.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(rooms > 0 ? 'OK' : 'Cancel')),
+          if (rooms == 0)
+            FilledButton(
+              style:
+                  FilledButton.styleFrom(backgroundColor: AppTheme.errorColor),
+              onPressed: () {
+                if (building.buildingId != null) {
+                  bloc.add(DeleteBuilding(building.buildingId!));
+                }
+                Navigator.pop(dialog);
+              },
+              child: const Text('Delete'),
             ),
-          ),
-        ),
+        ],
       ),
     );
   }
+}
 
-  void _showDeleteConfirmation(BuildContext context, BuildingModel building) {
-    final managementBloc = context.read<ManagementBloc>();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'Delete Building?',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.errorColor,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Are you sure you want to delete ${building.buildingName}? This action cannot be undone.',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: AppTheme.secondaryTextColor,
-                fontSize: 16,
-              ),
-            ),
-            const SizedBox(height: 32),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () {
-                      if (building.buildingId != null) {
-                        managementBloc
-                            .add(DeleteBuilding(building.buildingId!));
-                      }
-                      Navigator.pop(context);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.errorColor,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text(
-                      'Delete',
-                      style: TextStyle(color: Colors.white),
-                    ),
-                  ),
-                ),
+class _BuildingRow extends StatelessWidget {
+  final BuildingModel building;
+  final _Stats stats;
+  final VoidCallback onEdit;
+  const _BuildingRow(
+      {required this.building, required this.stats, required this.onEdit});
+
+  @override
+  Widget build(BuildContext context) {
+    final share = stats.beds == 0 ? 0.0 : stats.occupied / stats.beds;
+    final free = stats.beds - stats.occupied;
+    return InkWell(
+      onTap: () => context.push(Uri(path: '/rooms', queryParameters: {
+        'building': building.buildingId ?? '',
+      }).toString()),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 4, 14),
+        child: Row(children: [
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(building.buildingName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                      color: AppTheme.textColor)),
+              if (building.address.trim().isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(building.address,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: AppTheme.secondaryTextColor, fontSize: 13)),
               ],
-            ),
-            const SizedBox(height: 16),
-          ],
-        ),
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: share,
+                  minHeight: 4,
+                  backgroundColor: _line,
+                  valueColor:
+                      const AlwaysStoppedAnimation(AppTheme.primaryColor),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                stats.rooms == 0
+                    ? 'No rooms yet'
+                    : '${_count(stats.rooms, 'room')} · '
+                        '${stats.occupied}/${stats.beds} occupied'
+                        '${free > 0 ? ' · $free free' : ''}',
+                style: const TextStyle(
+                    color: AppTheme.secondaryTextColor, fontSize: 12),
+              ),
+            ]),
+          ),
+          IconButton(
+            tooltip: 'Edit ${building.buildingName}',
+            onPressed: onEdit,
+            icon: const Icon(CupertinoIcons.ellipsis,
+                size: 20, color: AppTheme.secondaryTextColor),
+          ),
+        ]),
       ),
     );
   }
+}
+
+class _Empty extends StatelessWidget {
+  const _Empty();
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(CupertinoIcons.building_2_fill,
+                size: 40, color: AppTheme.softGrey),
+            const SizedBox(height: 12),
+            const Text('No buildings yet',
+                style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textColor)),
+            const SizedBox(height: 4),
+            const Text('Add a building, then its flats and rooms.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppTheme.secondaryTextColor)),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () =>
+                  BuildingsManagementScreen.showAddBuildingDialog(context),
+              icon: const Icon(CupertinoIcons.add, size: 18),
+              label: const Text('Add building'),
+            ),
+          ]),
+        ),
+      );
 }

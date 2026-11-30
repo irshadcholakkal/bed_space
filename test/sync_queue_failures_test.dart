@@ -77,8 +77,8 @@ void main() {
     expect(failed.single['id'], 'mutation_bad');
     expect(failed.single['retry_count'], SyncWorker.maxMutationAttempts);
     expect(failed.single['error'], contains('Rejected'));
-    expect(jsonDecode(failed.single['payload'] as String)['building_id'],
-        'bad');
+    expect(
+        jsonDecode(failed.single['payload'] as String)['building_id'], 'bad');
   });
 
   test('connection problems pause the queue without using up attempts',
@@ -107,10 +107,10 @@ void main() {
   });
 
   test('only request-specific Sheets errors count against a change', () {
-    expect(SyncWorker.isTransientSyncError(SheetsApiException(400, '')),
-        isFalse);
-    expect(SyncWorker.isTransientSyncError(SheetsApiException(401, '')),
-        isTrue);
+    expect(
+        SyncWorker.isTransientSyncError(SheetsApiException(400, '')), isFalse);
+    expect(
+        SyncWorker.isTransientSyncError(SheetsApiException(401, '')), isTrue);
     expect(SyncWorker.isTransientSyncError(const FormatException()), isFalse);
     expect(SyncWorker.isTransientSyncError(UnsupportedError('type')), isFalse);
   });

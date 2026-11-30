@@ -6,13 +6,20 @@ class PaymentModel {
   final String paymentMonth; // Format: YYYY-MM
   final DateTime paidDate;
 
+  /// Rent waived for this month on top of [amount] (no money received).
+  final double discount;
+
   PaymentModel({
     this.paymentId,
     required this.tenantId,
     required this.amount,
     required this.paymentMonth,
     required this.paidDate,
+    this.discount = 0,
   });
+
+  /// How much of the month's rent this payment settles: money plus discount.
+  double get settled => amount + discount;
 
   Map<String, dynamic> toJson() {
     return {
@@ -21,6 +28,7 @@ class PaymentModel {
       'amount': amount,
       'payment_month': paymentMonth,
       'paid_date': paidDate.toIso8601String().split('T')[0],
+      'discount': discount,
     };
   }
 
@@ -32,6 +40,12 @@ class PaymentModel {
       paymentMonth: json['payment_month']?.toString() ?? '',
       paidDate: DateTime.tryParse(json['paid_date']?.toString() ?? '') ??
           DateTime.now(),
+      discount: _positive(json['discount']),
     );
   }
+}
+
+double _positive(Object? value) {
+  final parsed = double.tryParse(value?.toString() ?? '') ?? 0;
+  return parsed.isFinite && parsed > 0 ? parsed : 0;
 }

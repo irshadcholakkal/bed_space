@@ -13,6 +13,9 @@ class TenantModel {
   final bool active;
   final DateTime? checkoutDate;
 
+  /// Taken off the rent every month (prorated with it in part months).
+  final double monthlyDiscount;
+
   TenantModel({
     this.tenantId,
     required this.tenantName,
@@ -26,6 +29,7 @@ class TenantModel {
     required this.rentDueDay,
     required this.active,
     this.checkoutDate,
+    this.monthlyDiscount = 0,
   });
 
   Map<String, dynamic> toJson() {
@@ -42,6 +46,7 @@ class TenantModel {
       'rent_due_day': rentDueDay,
       'active': active ? 'TRUE' : 'FALSE',
       'checkout_date': checkoutDate?.toIso8601String().split('T')[0] ?? '',
+      'monthly_discount': monthlyDiscount,
     };
   }
 
@@ -62,6 +67,11 @@ class TenantModel {
       rentDueDay: int.tryParse(json['rent_due_day']?.toString() ?? '1') ?? 1,
       active: json['active']?.toString().toUpperCase() == 'TRUE',
       checkoutDate: DateTime.tryParse(json['checkout_date']?.toString() ?? ''),
+      monthlyDiscount: () {
+        final value =
+            double.tryParse(json['monthly_discount']?.toString() ?? '') ?? 0;
+        return value.isFinite && value > 0 ? value : 0.0;
+      }(),
     );
   }
 
@@ -78,6 +88,7 @@ class TenantModel {
     int? rentDueDay,
     bool? active,
     DateTime? checkoutDate,
+    double? monthlyDiscount,
   }) {
     return TenantModel(
       tenantId: tenantId ?? this.tenantId,
@@ -92,6 +103,7 @@ class TenantModel {
       rentDueDay: rentDueDay ?? this.rentDueDay,
       active: active ?? this.active,
       checkoutDate: checkoutDate ?? this.checkoutDate,
+      monthlyDiscount: monthlyDiscount ?? this.monthlyDiscount,
     );
   }
 }

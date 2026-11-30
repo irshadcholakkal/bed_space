@@ -182,6 +182,11 @@ class ManagementBloc extends Bloc<ManagementEvent, ManagementState> {
   ) async {
     emit(_currentState.copyWith(isLoading: true));
     try {
+      // Its rooms and tenants would be left without a building.
+      final rooms = await _repository.getRooms();
+      if (rooms.any((room) => room.buildingId == event.buildingId)) {
+        throw StateError("Delete or move this building's rooms first.");
+      }
       await _repository.deleteBuilding(event.buildingId);
     } catch (e) {
       emit(_currentState.copyWith(error: e.toString(), isLoading: false));

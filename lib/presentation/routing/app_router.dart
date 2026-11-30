@@ -19,6 +19,7 @@ import '../screens/tenant_payments_screen.dart';
 import '../screens/settings_screen.dart';
 import '../widgets/page_status.dart';
 import '../screens/buildings_management_screen.dart';
+import '../screens/reports_screen.dart';
 import '../screens/tenants_management_screen.dart';
 import '../screens/rent_balance_screen.dart';
 import '../screens/room_expenses_screen.dart';
@@ -147,6 +148,8 @@ GoRouter createAppRouter(Listenable refresh) {
                 builder: (_, __) => const TenantPaymentsScreen()),
             GoRoute(
                 path: '/settings', builder: (_, __) => const SettingsScreen()),
+            GoRoute(
+                path: '/reports', builder: (_, __) => const ReportsScreen()),
             GoRoute(
                 path: '/notifications',
                 builder: (_, __) => const NotificationsScreen()),

@@ -41,7 +41,7 @@ class LocalDatabaseService {
     final path = kIsWeb ? name : join(await getDatabasesPath(), name);
     return await openDatabase(
       path,
-      version: 13,
+      version: 14,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -66,7 +66,20 @@ class LocalDatabaseService {
         )
       ''');
 
+  /// Adds a column when the table exists and does not have it yet.
+  static Future<void> _addColumn(
+      Database db, String table, String column, String type) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    if (columns.isEmpty || columns.any((c) => c['name'] == column)) return;
+    await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+  }
+
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion >= 2 && oldVersion < 14) {
+      await _addColumn(
+          db, 'tenants', 'monthly_discount', 'REAL NOT NULL DEFAULT 0');
+      await _addColumn(db, 'payments', 'discount', 'REAL NOT NULL DEFAULT 0');
+    }
     if (oldVersion >= 2 && oldVersion < 12) await _createFailedMutations(db);
     if (oldVersion >= 2 && oldVersion < 13) await _createSyncMeta(db);
     if (oldVersion >= 2 && oldVersion < 11) {
@@ -189,7 +202,8 @@ class LocalDatabaseService {
         joining_date TEXT,
         rent_due_day INTEGER,
         active TEXT,
-        checkout_date TEXT
+        checkout_date TEXT,
+        monthly_discount REAL NOT NULL DEFAULT 0
       )
     ''');
 
@@ -199,7 +213,8 @@ class LocalDatabaseService {
         tenant_id TEXT,
         amount REAL,
         payment_month TEXT,
-        paid_date TEXT
+        paid_date TEXT,
+        discount REAL NOT NULL DEFAULT 0
       )
     ''');
 

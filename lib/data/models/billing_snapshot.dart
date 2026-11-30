@@ -27,7 +27,20 @@ class BillingSnapshot {
 
   DateTime get period => DateTime.parse('$month-01');
   String get monthLabel => DateFormat('MMMM yyyy').format(period);
-  double get rent => rentForMonth(tenant, period);
+
+  /// The month's rent before any discount.
+  double get fullRent => fullRentForMonth(tenant, period);
+
+  /// The tenant's monthly discount plus discounts given with payments.
+  double get discount => math.min(
+      fullRent,
+      (fullRent - rentForMonth(tenant, period)) +
+          payments.fold<double>(0, (sum, payment) => sum + payment.discount));
+
+  /// Rent to be paid in money: the full rent less every discount.
+  double get rent => math.max(0, fullRent - discount);
+
+  /// Money received for the month.
   double get paid => payments.fold(0, (sum, payment) => sum + payment.amount);
   double get due => math.max(0, rent - paid);
   double get credit => math.max(0, paid - rent);
@@ -49,7 +62,18 @@ class BillingSnapshot {
     return 'Unpaid';
   }
 
+  /// Rent owed for a month after the tenant's monthly discount, which is
+  /// prorated with the rent in move-in and check-out months.
   static double rentForMonth(TenantModel tenant, DateTime period) {
+    final full = fullRentForMonth(tenant, period);
+    if (tenant.monthlyDiscount <= 0 || tenant.rentAmount <= 0) return full;
+    final share = full / tenant.rentAmount;
+    return math.max(0, full - tenant.monthlyDiscount * share);
+  }
+
+  /// Rent owed for a month before any discount: prorated (rent / 30 per day,
+  /// never above the rent) in the move-in and check-out months.
+  static double fullRentForMonth(TenantModel tenant, DateTime period) {
     final start = DateTime(period.year, period.month);
     final end = DateTime(period.year, period.month + 1, 0);
     final join = DateTime(tenant.joiningDate.year, tenant.joiningDate.month,

@@ -49,8 +49,7 @@ void main() {
         expect(request.url.queryParameters['q'], contains('Bedspace_customer'));
         return http.Response('{"files":[]}', 200);
       }
-      expect(
-          jsonDecode(request.body)['name'], "Palm's Living & Co");
+      expect(jsonDecode(request.body)['name'], "Palm's Living & Co");
       return http.Response('{"id":"folder"}', 201);
     });
     await http.runWithClient(() async {

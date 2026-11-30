@@ -28,7 +28,8 @@ void main() {
                         child: const Text('Add')))))));
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const ValueKey('choice-RoomType.studio')));
+    await tester
+        .ensureVisible(find.byKey(const ValueKey('choice-RoomType.studio')));
     await tester.tap(find.byKey(const ValueKey('choice-RoomType.studio')));
     await tester.pumpAndSettle();
     expect(find.text('Lower beds'), findsNothing);

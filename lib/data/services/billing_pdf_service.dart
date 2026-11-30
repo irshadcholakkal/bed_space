@@ -76,13 +76,16 @@ class BillingPdfService {
           row('Payment date',
               DateFormat('dd MMM yyyy').format(payment.paidDate)),
           row('Amount received', money(payment.amount), bold: true),
+          if (payment.discount > 0)
+            row('Discount given', money(payment.discount)),
           pw.SizedBox(height: 10),
           pw.Text('Payment reference: ${payment.paymentId}'),
           pw.SizedBox(height: 24),
           pw.Text(
               'Thank you. This receipt acknowledges only the payment recorded above.'),
         ] else ...[
-          row('Rent for this period', money(bill.rent)),
+          row('Rent for this period', money(bill.fullRent)),
+          if (bill.discount > 0) row('Discount', '- ${money(bill.discount)}'),
           row('Payments recorded', money(bill.paid)),
           pw.Divider(color: accent),
           row('Balance due', money(bill.due), bold: true),

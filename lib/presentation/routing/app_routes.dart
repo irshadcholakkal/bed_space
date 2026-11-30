@@ -10,6 +10,7 @@ class AppRoutes {
     '/rooms/occupancy',
     '/rooms/available',
     '/settings',
+    '/reports',
     '/buildings',
     '/rooms/manage',
     '/tenants',

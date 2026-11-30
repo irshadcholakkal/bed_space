@@ -29,9 +29,19 @@ const dayNumber = ([y, m, d]) => Date.UTC(y, m - 1, d) / DAY;
 const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const monthKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
 
-/// Rent owed for a month: prorated (rent / 30 per day, never above the
-/// rent) in the move-in and check-out months.
+/// Rent owed for a month after the tenant's monthly discount, which is
+/// prorated with the rent in move-in and check-out months.
 export function rentForMonth(tenant, y, m) {
+  const full = fullRentForMonth(tenant, y, m);
+  const rent = number(tenant.rent_amount);
+  const discount = Math.max(0, number(tenant.monthly_discount));
+  if (discount <= 0 || rent <= 0) return full;
+  return Math.max(0, full - discount * (full / rent));
+}
+
+/// Rent owed for a month before discounts: prorated (rent / 30 per day,
+/// never above the rent) in the move-in and check-out months.
+export function fullRentForMonth(tenant, y, m) {
   const rent = number(tenant.rent_amount);
   const join = dateOf(tenant.joining_date);
   if (!join) return 0;
@@ -85,7 +95,8 @@ export function workspaceReminders({ tabs, account, today, daysBefore = 3, googl
       const rent = money(rentForMonth(tenant, y, m));
       const paid = money(payments
         .filter((p) => text(p.tenant_id) === id && text(p.payment_month) === month)
-        .reduce((sum, p) => sum + number(p.amount), 0));
+        // A discount given with a payment settles rent like money does.
+        .reduce((sum, p) => sum + number(p.amount) + Math.max(0, number(p.discount)), 0));
       if (rent <= 0 || paid >= rent) continue;
       const dueDay = Math.min(Math.max(1, Math.trunc(number(tenant.rent_due_day)) || 1),
         daysInMonth(y, m));

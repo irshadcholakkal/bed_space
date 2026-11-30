@@ -100,7 +100,8 @@ void main() {
         isFalse);
     expect(await local.getTenants(), hasLength(1));
     await clearQueue();
-    expect(await local.saveSnapshot(empty, expectedRevision: revision), isFalse);
+    expect(
+        await local.saveSnapshot(empty, expectedRevision: revision), isFalse);
     expect(await local.getTenants(), hasLength(1));
     expect((await local.getBeds()).first.status, BedStatus.occupied);
   });

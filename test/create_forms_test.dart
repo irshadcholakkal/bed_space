@@ -7,6 +7,7 @@ import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
 import 'package:bed_space/presentation/widgets/add_building_form.dart';
 import 'package:bed_space/presentation/widgets/add_room_dialog.dart';
 import 'package:bed_space/presentation/widgets/add_tenant_form.dart';
+import 'package:bed_space/presentation/widgets/edit_tenant_form.dart';
 import 'package:bed_space/presentation/widgets/form_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -305,5 +306,140 @@ void main() {
     expect(parseMoney(''), isNull);
     expect(parseMoney('-1'), isNull);
     expect(parseMoney('600'), 600);
+  });
+
+  group('edit tenant', () {
+    final ravi = TenantModel(
+        tenantId: 't1',
+        tenantName: 'Ravi Kumar',
+        phone: '+971501112222',
+        buildingId: 'b1',
+        roomId: 'r1',
+        bedId: 'u1',
+        rentAmount: 600,
+        advanceAmount: 500,
+        joiningDate: DateTime(2026, 3, 4),
+        rentDueDay: 4,
+        active: true);
+    ManagementLoaded data() => ManagementLoaded(
+          buildings: [_building],
+          rooms: [_room],
+          beds: [
+            _bed('l1', BedType.lower),
+            _bed('l2', BedType.lower),
+            _bed('u1', BedType.upper, BedStatus.occupied),
+          ],
+          tenants: [
+            ravi,
+            TenantModel.fromJson(
+                {'tenant_id': 'x', 'bed_id': 'l1', 'active': 'TRUE'}),
+          ],
+        );
+
+    testWidgets('shows current values cleanly and saves only when changed',
+        (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, EditTenantForm(tenant: ravi));
+      // Whole amounts, not 600.0.
+      expect(
+          tester
+              .widget<TextField>(find.widgetWithText(TextField, 'Monthly rent'))
+              .controller!
+              .text,
+          '600');
+      expect(find.text('Upper bed 1 · AED 600'), findsOneWidget);
+      expect(find.text('No changes yet.'), findsOneWidget);
+      expect(
+          tester
+              .widget<FilledButton>(
+                  find.widgetWithText(FilledButton, 'Save changes'))
+              .onPressed,
+          isNull);
+
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Monthly rent'), '650');
+      await tester.pump();
+      expect(find.textContaining('rent AED 600 → AED 650'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
+      await tester.pump();
+      final saved = bloc.events.whereType<UpdateTenant>().single.tenant;
+      expect(saved.rentAmount, 650);
+      expect(saved.bedId, 'u1');
+      expect(saved.advanceAmount, 500);
+      expect(saved.rentDueDay, 4);
+    });
+
+    testWidgets('moving keeps the rent unless the owner picks the bed price',
+        (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, EditTenantForm(tenant: ravi));
+      await tester.tap(find.text('Move'));
+      await tester.pump();
+      // l1 belongs to another tenant; u1 is Ravi's own.
+      expect(find.byKey(const ValueKey('bed-l1')), findsNothing);
+      expect(find.byKey(const ValueKey('bed-u1')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('bed-l2')));
+      await tester.pump();
+      expect(find.textContaining('Moving from Upper bed 1'), findsOneWidget);
+      expect(
+          tester
+              .widget<TextField>(find.widgetWithText(TextField, 'Monthly rent'))
+              .controller!
+              .text,
+          '600');
+      await tester.ensureVisible(find.text('Use new bed price AED 700'));
+      await tester.tap(find.text('Use new bed price AED 700'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
+      await tester.pump();
+      final saved = bloc.events.whereType<UpdateTenant>().single.tenant;
+      expect([saved.bedId, saved.rentAmount], ['l2', 700]);
+    });
+
+    testWidgets('keep current bed undoes a move', (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, EditTenantForm(tenant: ravi));
+      await tester.tap(find.text('Move'));
+      await tester.pump();
+      await tester.tap(find.text('Keep current bed'));
+      await tester.pump();
+      expect(find.text('Upper bed 1 · AED 600'), findsOneWidget);
+      expect(find.text('No changes yet.'), findsOneWidget);
+    });
+
+    testWidgets('asks for a name and a valid phone', (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, EditTenantForm(tenant: ravi));
+      await tester.enterText(find.widgetWithText(TextField, 'Full name'), ' ');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
+      await tester.pump();
+      expect(find.text("Enter the tenant's name."), findsOneWidget);
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Full name'), 'Ravi K');
+      await tester.enterText(
+          find.widgetWithText(TextField, 'Phone (WhatsApp)'), '12');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
+      await tester.pump();
+      expect(find.textContaining('Check the phone number'), findsOneWidget);
+      expect(bloc.events.whereType<UpdateTenant>(), isEmpty);
+    });
+
+    testWidgets('fits a small phone with large text, also while moving',
+        (tester) async {
+      final bloc = _Bloc(data());
+      addTearDown(bloc.close);
+      await pumpForm(tester, bloc, EditTenantForm(tenant: ravi),
+          size: const Size(320, 640), textScale: 1.5);
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(find.text('Move'));
+      await tester.tap(find.text('Move'));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
   });
 }

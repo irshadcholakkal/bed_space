@@ -1,19 +1,66 @@
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
-import 'package:go_router/go_router.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
-import '../blocs/management/management_bloc.dart';
-import '../../data/models/room_model.dart';
-import '../../data/models/tenant_model.dart';
-import '../../data/models/payment_model.dart';
-import '../theme/app_theme.dart';
-import '../widgets/sharing_actions.dart';
-import '../widgets/tenant_transfer_dialog.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../data/models/bed_model.dart';
 import '../../data/models/billing_snapshot.dart';
-import '../widgets/refresh_workspace.dart';
-import '../widgets/tenant_dialogs.dart' as dialogs;
+import '../../data/models/tenant_model.dart';
+import '../blocs/management/management_bloc.dart';
+import '../theme/app_theme.dart';
+import '../widgets/add_tenant_form.dart' show bedLabel;
 import '../widgets/page_status.dart';
+import '../widgets/refresh_workspace.dart';
+import '../widgets/sharing_actions.dart';
+import '../widgets/tenant_dialogs.dart' as dialogs;
+import '../widgets/tenant_transfer_dialog.dart';
+import 'rooms_screen.dart' show naturalCompare;
+
+const _ink = AppTheme.textColor;
+const _muted = AppTheme.secondaryTextColor;
+const _line = Color(0xFFEBEBEB);
+const _page = Color(0xFFF7F7F7);
+const _whatsApp = Color(0xFF128C7E);
+const _maxContentWidth = 860.0;
+
+final _money = NumberFormat('#,##0');
+String _aed(double value) => 'د.إ ${_money.format(value.round())}';
+
+/// This month's rent position for one tenant, most urgent first.
+enum _Pay {
+  overdue,
+  lateHalf,
+  dueToday,
+  partial,
+  dueSoon,
+  upcoming,
+  noRent,
+  paid,
+  overpaid
+}
+
+enum _Filter { all, attention, dueSoon, paid, checkingOut }
+
+enum _Sort { urgency, name, room, dueDay }
+
+const _filterLabels = {
+  _Filter.all: 'All',
+  _Filter.attention: 'Needs attention',
+  _Filter.dueSoon: 'Due soon',
+  _Filter.paid: 'Paid',
+  _Filter.checkingOut: 'Checking out',
+};
+
+const _sortLabels = {
+  _Sort.urgency: 'Urgency',
+  _Sort.name: 'Name',
+  _Sort.room: 'Room',
+  _Sort.dueDay: 'Due day',
+};
 
 class TenantsManagementScreen extends StatefulWidget {
   const TenantsManagementScreen({super.key});
@@ -38,581 +85,818 @@ class TenantsManagementScreen extends StatefulWidget {
 }
 
 class _TenantsManagementScreenState extends State<TenantsManagementScreen> {
-  final TextEditingController _searchController = TextEditingController();
-  String _searchQuery = '';
+  final _search = TextEditingController();
+  _Filter _filter = _Filter.all;
+  _Sort _sort = _Sort.urgency;
+
+  // Rows are derived once per data change (and per day), not per keystroke.
+  ManagementLoaded? _source;
+  DateTime? _sourceDay;
+  List<_TenantRow> _rows = const [];
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _search.dispose();
     super.dispose();
   }
+
+  List<_TenantRow> _rowsFor(ManagementLoaded state) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    if (identical(state, _source) && _sourceDay == today) return _rows;
+    _source = state;
+    _sourceDay = today;
+    return _rows = _TenantRow.build(state, now);
+  }
+
+  bool _matchesFilter(_TenantRow row, _Filter filter) => switch (filter) {
+        _Filter.all => true,
+        _Filter.attention => row.needsAttention,
+        _Filter.dueSoon => row.pay == _Pay.dueSoon || row.pay == _Pay.dueToday,
+        _Filter.paid => row.pay == _Pay.paid || row.pay == _Pay.overpaid,
+        _Filter.checkingOut => row.tenant.checkoutDate != null,
+      };
+
+  bool _matchesSearch(_TenantRow row, String query, String digits) =>
+      query.isEmpty ||
+      row.haystack.contains(query) ||
+      (digits.length >= 3 && row.phoneDigits.contains(digits));
+
+  int _compare(_TenantRow a, _TenantRow b) {
+    final byName = a.tenant.tenantName
+        .toLowerCase()
+        .compareTo(b.tenant.tenantName.toLowerCase());
+    switch (_sort) {
+      case _Sort.urgency:
+        final rank = a.pay.index.compareTo(b.pay.index);
+        if (rank != 0) return rank;
+        final days = a.daysToDue.compareTo(b.daysToDue);
+        return days != 0 ? days : byName;
+      case _Sort.name:
+        return byName;
+      case _Sort.room:
+        final room = naturalCompare(
+            '${a.building} ${a.room}', '${b.building} ${b.room}');
+        return room != 0 ? room : byName;
+      case _Sort.dueDay:
+        final day = a.tenant.rentDueDay.compareTo(b.tenant.rentDueDay);
+        return day != 0 ? day : byName;
+    }
+  }
+
+  void _resetFilters() => setState(() {
+        _search.clear();
+        _filter = _Filter.all;
+      });
+
+  void _addTenant() => TenantsManagementScreen.showAddTenantDialog(context);
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppTheme.backgroundColor,
+      backgroundColor: _page,
       appBar: AppBar(
-        title: Text(
-          'Manage Tenants',
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: AppTheme.textColor,
-                fontWeight: FontWeight.bold,
-              ),
-        ),
-        backgroundColor: AppTheme.backgroundColor,
-        elevation: 0,
-        centerTitle: false,
+        backgroundColor: _page,
+        title: const Text('Tenants'),
         actions: [
           IconButton(
-              tooltip: 'Bed bookings',
-              icon: const Icon(Icons.event_available),
-              onPressed: () => context.push('/bookings')),
-          IconButton(
-            icon: const Icon(
-              CupertinoIcons.person_badge_plus,
-              color: AppTheme.primaryColor,
-            ),
-            tooltip: 'Add Tenant',
-            onPressed: () =>
-                TenantsManagementScreen.showAddTenantDialog(context),
+            tooltip: 'Bed bookings',
+            icon: const Icon(CupertinoIcons.calendar_badge_plus),
+            onPressed: () => context.push('/bookings'),
           ),
+          const SizedBox(width: 4),
         ],
       ),
-      body: Column(
-        children: [
-          // Search Bar
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(30),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.05),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: TextField(
-                controller: _searchController,
-                onChanged: (value) {
-                  setState(() {
-                    _searchQuery = value.toLowerCase();
-                  });
-                },
-                decoration: InputDecoration(
-                  hintText: 'Search by name, phone or room...',
-                  prefixIcon: const Icon(
-                    CupertinoIcons.search,
-                    color: AppTheme.softGrey,
-                  ),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(
-                            CupertinoIcons.xmark,
-                            color: AppTheme.softGrey,
-                          ),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() {
-                              _searchQuery = '';
-                            });
-                          },
-                        )
-                      : null,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 15,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addTenant,
+        backgroundColor: AppTheme.primaryColor,
+        foregroundColor: Colors.white,
+        icon: const Icon(CupertinoIcons.person_badge_plus),
+        label: const Text('Add tenant'),
+      ),
+      body: SafeArea(
+        child: BlocBuilder<ManagementBloc, ManagementState>(
+          builder: (context, state) {
+            if (state is! ManagementLoaded ||
+                (state.isLoading && state.tenants.isEmpty)) {
+              return const SkeletonList();
+            }
+            if (state.error != null && state.tenants.isEmpty) {
+              return PageError(
+                error: state.error,
+                onRetry: () =>
+                    context.read<ManagementBloc>().add(const LoadTenants()),
+              );
+            }
+
+            final rows = _rowsFor(state);
+            if (rows.isEmpty) {
+              return RefreshIndicator(
+                color: AppTheme.primaryColor,
+                onRefresh: () => refreshWorkspace(context),
+                child: LayoutBuilder(
+                  builder: (context, box) => SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    child: SizedBox(
+                      height: box.maxHeight,
+                      child: PageEmpty(
+                        icon: CupertinoIcons.person_2,
+                        title: 'No tenants yet',
+                        message:
+                            'Add your first tenant to track rent, dues and checkouts here.',
+                        actionLabel: 'Add tenant',
+                        onAction: _addTenant,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: BlocBuilder<ManagementBloc, ManagementState>(
-              builder: (context, state) {
-                if (state is ManagementLoaded) {
-                  if (state.isLoading && state.tenants.isEmpty) {
-                    return const SkeletonList(header: false);
-                  }
+              );
+            }
 
-                  if (state.error != null && state.tenants.isEmpty) {
-                    return PageError(
-                      error: state.error,
-                      onRetry: () {
-                        context.read<ManagementBloc>().add(
-                              const LoadTenants(),
-                            );
-                      },
-                    );
-                  }
+            final query = _search.text.trim().toLowerCase();
+            final digits = query.replaceAll(RegExp(r'\D'), '');
+            final searched =
+                rows.where((r) => _matchesSearch(r, query, digits)).toList();
+            final counts = {
+              for (final f in _Filter.values)
+                f: searched.where((r) => _matchesFilter(r, f)).length
+            };
+            final visible = searched
+                .where((r) => _matchesFilter(r, _filter))
+                .toList()
+              ..sort(_compare);
 
-                  // Filter active tenants based on search query
-                  final activeTenants = state.tenants.where((t) {
-                    if (!t.active) return false;
-                    if (_searchQuery.isEmpty) return true;
-
-                    final room = state.rooms.firstWhere(
-                      (r) => r.roomId == t.roomId,
-                      orElse: () => RoomModel(
-                        buildingId: '',
-                        roomNumber: t.roomId,
-                        totalCapacity: 0,
-                        lowerBedsCount: 0,
-                        upperBedsCount: 0,
-                        lowerBedRent: 0,
-                        upperBedRent: 0,
-                        utilityCostMonthly: 0,
+            return RefreshIndicator(
+              color: AppTheme.primaryColor,
+              onRefresh: () => refreshWorkspace(context),
+              child: LayoutBuilder(builder: (context, box) {
+                final side =
+                    math.max(16.0, (box.maxWidth - _maxContentWidth) / 2);
+                return CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(side, 8, side, 0),
+                      sliver: SliverToBoxAdapter(
+                        child: _header(
+                            rows, counts, visible.length, searched.length),
                       ),
-                    );
-
-                    return t.tenantName.toLowerCase().contains(_searchQuery) ||
-                        t.phone.toLowerCase().contains(_searchQuery) ||
-                        room
-                            .displayName(state.rooms)
-                            .toLowerCase()
-                            .contains(_searchQuery);
-                  }).toList();
-
-                  if (activeTenants.isEmpty) {
-                    return Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            _searchQuery.isEmpty
-                                ? CupertinoIcons.person_2
-                                : CupertinoIcons.search,
-                            size: 64,
-                            color: AppTheme.softGrey,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            _searchQuery.isEmpty
-                                ? 'No tenants found'
-                                : 'No matches found',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleLarge
-                                ?.copyWith(color: AppTheme.softGrey),
-                          ),
-                          const SizedBox(height: 16),
-                          if (_searchQuery.isEmpty)
-                            ElevatedButton.icon(
-                              onPressed: () =>
-                                  TenantsManagementScreen.showAddTenantDialog(
-                                context,
-                              ),
-                              icon: const Icon(CupertinoIcons.plus),
-                              label: const Text('Add Tenant'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppTheme.primaryColor,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(25),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    );
-                  }
-
-                  return RefreshIndicator(
-                    color: AppTheme.primaryColor,
-                    onRefresh: () => refreshWorkspace(context),
-                    child: ListView.builder(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-                      itemCount: activeTenants.length,
-                      itemBuilder: (context, index) {
-                        final tenant = activeTenants[index];
-                        // Find the room to get the room number
-                        final room = state.rooms.firstWhere(
-                          (r) => r.roomId == tenant.roomId,
-                          orElse: () => RoomModel(
-                            buildingId: '',
-                            roomNumber: tenant
-                                .roomId, // Fallback to showing ID if room not found
-                            totalCapacity: 0,
-                            lowerBedsCount: 0,
-                            upperBedsCount: 0,
-                            lowerBedRent: 0,
-                            upperBedRent: 0,
-                            utilityCostMonthly: 0,
-                          ),
-                        );
-
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          decoration: AppTheme.cardDecoration,
-                          child: ListTile(
-                            contentPadding: const EdgeInsets.only(
-                              left: 0,
-                              right: 0,
-                              top: 8,
-                              bottom: 8,
-                            ),
-                            leading: Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: AppTheme.primaryColor
-                                    .withValues(alpha: 0.1),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                CupertinoIcons.person_fill,
-                                color: AppTheme.primaryColor,
-                              ),
-                            ),
-                            title: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  tenant.tenantName,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                    color: AppTheme.textColor,
-                                  ),
-                                ),
-                                if (tenant.checkoutDate != null &&
-                                    tenant.active) ...[
-                                  const SizedBox(width: 10),
-                                  Flexible(
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: AppTheme.warningColor
-                                            .withValues(alpha: 0.1),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        'Checkout: ${DateFormat('dd MMM').format(tenant.checkoutDate!)}',
-                                        style: const TextStyle(
-                                          color: AppTheme.warningColor,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            subtitle: Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    "Ph:${tenant.phone}",
-                                    style: const TextStyle(
-                                      color: AppTheme.secondaryTextColor,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '${room.displayName(state.rooms)} | Due Day: ${tenant.rentDueDay}',
-                                    style: const TextStyle(
-                                      color: AppTheme.secondaryTextColor,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    children: [
-                                      Text(
-                                        'Rent: د.إ${tenant.rentAmount.toStringAsFixed(0)}',
-                                        style: const TextStyle(
-                                          color: AppTheme.textColor,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        'Adv: د.إ${tenant.advanceAmount.toStringAsFixed(0)}',
-                                        style: const TextStyle(
-                                          color: AppTheme.secondaryTextColor,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  _TenantsManagementScreenState
-                                      ._buildPaymentStatusIndicator(
-                                    tenant,
-                                    state.payments,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  TextButton.icon(
-                                    icon: const Icon(CupertinoIcons.chat_bubble,
-                                        size: 18),
-                                    label: const Text('WhatsApp'),
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: const Color(0xff128c7e),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8),
-                                    ),
-                                    onPressed: () =>
-                                        openTenantWhatsApp(context, tenant),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            trailing: PopupMenuButton<String>(
-                              padding: EdgeInsets.zero,
-                              icon: const Icon(
-                                CupertinoIcons.ellipsis_vertical,
-                                color: AppTheme.textColor,
-                              ),
-                              onSelected: (value) {
-                                switch (value) {
-                                  case 'transfer':
-                                    showTenantTransfer(context, tenant);
-                                    break;
-                                  case 'share':
-                                    openTenantSharing(context, tenant);
-                                    break;
-                                  case 'balance':
-                                    _navigateToRentBalance(
-                                      context,
-                                      tenant.tenantId ?? '',
-                                    );
-                                    break;
-                                  case 'edit':
-                                    dialogs.showEditTenantDialog(
-                                        context, tenant);
-                                    break;
-                                  case 'checkout':
-                                    dialogs.showCheckoutDialog(
-                                      context,
-                                      tenant,
-                                      state.payments,
-                                    );
-                                    break;
-                                  case 'delete':
-                                    dialogs.showDeleteTenantDialog(
-                                        context, tenant);
-                                    break;
-                                }
-                              },
-                              itemBuilder: (context) => [
-                                if (tenant.active)
-                                  const PopupMenuItem(
-                                      value: 'transfer',
-                                      child: Text('Transfer tenant')),
-                                const PopupMenuItem(
-                                    value: 'share',
-                                    child:
-                                        Text('WhatsApp, invoice & receipts')),
-                                const PopupMenuItem(
-                                  value: 'balance',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.creditcard,
-                                        color: AppTheme.secondaryColor,
-                                        size: 20,
-                                      ),
-                                      SizedBox(width: 12),
-                                      Text('View Balance'),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'edit',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.pencil,
-                                        color: AppTheme.primaryColor,
-                                        size: 20,
-                                      ),
-                                      SizedBox(width: 12),
-                                      Text('Edit Tenant'),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'checkout',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.square_arrow_right,
-                                        color: AppTheme.warningColor,
-                                        size: 20,
-                                      ),
-                                      SizedBox(width: 12),
-                                      Text('Checkout Tenant'),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'delete',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.trash,
-                                        color: AppTheme.errorColor,
-                                        size: 20,
-                                      ),
-                                      SizedBox(width: 12),
-                                      Text('Delete Tenant'),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
                     ),
-                  );
-                }
-
-                return const SizedBox.shrink();
-              },
-            ),
-          ),
-        ],
+                    if (visible.isEmpty)
+                      SliverToBoxAdapter(child: _noMatches())
+                    else
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(side, 0, side, 96),
+                        sliver: SliverList.builder(
+                          itemCount: visible.length,
+                          itemBuilder: (context, i) => _TenantCard(
+                            key: ValueKey(visible[i].key),
+                            row: visible[i],
+                            state: state,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              }),
+            );
+          },
+        ),
       ),
     );
   }
 
-  static Widget _buildPaymentStatusIndicator(
-    TenantModel tenant,
-    List<PaymentModel> allPayments,
-  ) {
-    final now = DateTime.now();
-    final currentMonth = '${now.year}-${now.month.toString().padLeft(2, '0')}';
-
-    // Get all payments for current month
-    final currentMonthPayments = allPayments
-        .where(
-          (p) =>
-              p.tenantId == tenant.tenantId && p.paymentMonth == currentMonth,
-        )
-        .toList();
-
-    // Calculate total paid this month
-    final totalPaid = currentMonthPayments.fold<double>(
-      0,
-      (sum, p) => sum + p.amount,
-    );
-    final expectedRent = BillingSnapshot.rentForMonth(tenant, now);
-    final balance = expectedRent - totalPaid;
-
-    // Fully paid or overpaid
-    if (balance <= 0) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(
-            CupertinoIcons.checkmark_circle_fill,
-            color: AppTheme.successColor,
-            size: 14,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            totalPaid > expectedRent ? 'Overpaid' : 'Paid',
-            style: const TextStyle(
-              color: AppTheme.successColor,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      );
-    }
-
-    // Partially paid
-    if (totalPaid > 0) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(
-            CupertinoIcons.exclamationmark_triangle,
-            color: AppTheme.warningColor,
-            size: 14,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            'Partial - د.إ${balance.toStringAsFixed(0)} due',
-            style: const TextStyle(
-              color: AppTheme.warningColor,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      );
-    }
-
-    // Not paid - check if overdue
-    final dueDay = tenant.rentDueDay;
-    final currentDay = now.day;
-
-    if (currentDay > dueDay) {
-      // Overdue (red)
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(CupertinoIcons.exclamationmark_circle,
-              color: AppTheme.errorColor, size: 14),
-          const SizedBox(width: 4),
-          Text(
-            'Overdue - د.إ${expectedRent.toStringAsFixed(0)}',
-            style: const TextStyle(
-              color: AppTheme.errorColor,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      );
-    }
-
-    // Pending but not yet due (orange/grey)
-    final daysUntilDue = dueDay - currentDay;
-    final statusText = daysUntilDue == 0
-        ? 'Due Today'
-        : 'Due in $daysUntilDue day${daysUntilDue == 1 ? '' : 's'}';
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+  Widget _header(
+      List<_TenantRow> all, Map<_Filter, int> counts, int shown, int searched) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Icon(
-          CupertinoIcons.clock,
-          color: daysUntilDue <= 3
-              ? AppTheme.warningColor
-              : AppTheme.secondaryTextColor,
-          size: 14,
-        ),
-        const SizedBox(width: 4),
-        Text(
-          statusText,
-          style: TextStyle(
-            color: daysUntilDue <= 3
-                ? AppTheme.warningColor
-                : AppTheme.secondaryTextColor,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+        _Summary(rows: all),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Search name, phone, room or building',
+            prefixIcon: const Icon(CupertinoIcons.search, size: 20),
+            suffixIcon: _search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    icon: const Icon(CupertinoIcons.xmark, size: 18),
+                    onPressed: () => setState(_search.clear),
+                  ),
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(vertical: 14),
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _line)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _line)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _ink, width: 1.5)),
           ),
         ),
+        const SizedBox(height: 12),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            for (final f in _Filter.values)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text('${_filterLabels[f]} (${counts[f]})'),
+                  selected: _filter == f,
+                  onSelected: (_) => setState(() => _filter = f),
+                  selectedColor: _ink,
+                  backgroundColor: Colors.white,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  labelStyle: TextStyle(
+                      fontSize: 13, color: _filter == f ? Colors.white : _ink),
+                  shape: const StadiumBorder(),
+                  side: const BorderSide(color: _line),
+                ),
+              ),
+          ]),
+        ),
+        const SizedBox(height: 6),
+        Row(children: [
+          Expanded(
+            child: Text(
+              shown == all.length
+                  ? '$shown ${shown == 1 ? 'tenant' : 'tenants'}'
+                  : '$shown of ${all.length} tenants',
+              style: const TextStyle(color: _muted, fontSize: 12),
+            ),
+          ),
+          PopupMenuButton<_Sort>(
+            tooltip: 'Sort tenants',
+            initialValue: _sort,
+            onSelected: (s) => setState(() => _sort = s),
+            itemBuilder: (_) => [
+              for (final s in _Sort.values)
+                CheckedPopupMenuItem(
+                    value: s,
+                    checked: s == _sort,
+                    child: Text(_sortLabels[s]!)),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(CupertinoIcons.arrow_up_arrow_down,
+                    size: 14, color: _muted),
+                const SizedBox(width: 6),
+                Text('Sort: ${_sortLabels[_sort]}',
+                    style: const TextStyle(
+                        color: _ink,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 4),
       ],
     );
   }
 
-  void _navigateToRentBalance(BuildContext context, String tenantId) {
-    context.push('/tenants/${Uri.encodeComponent(tenantId)}/rent-balance');
+  Widget _noMatches() => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 32),
+        child: Column(children: [
+          const Icon(CupertinoIcons.search, size: 40, color: _muted),
+          const SizedBox(height: 16),
+          const Text('No matching tenants',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          const Text('Try another search or filter.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _muted, height: 1.5)),
+          const SizedBox(height: 8),
+          TextButton(
+              onPressed: _resetFilters, child: const Text('Reset filters')),
+        ]),
+      );
+}
+
+/// Everything a tenant card needs, computed once per data change.
+class _TenantRow {
+  final TenantModel tenant;
+  final String room, building, bed;
+  final double rent, paid;
+  final _Pay pay;
+  final int daysToDue;
+  final String haystack, phoneDigits;
+
+  _TenantRow({
+    required this.tenant,
+    required this.room,
+    required this.building,
+    required this.bed,
+    required this.rent,
+    required this.paid,
+    required this.pay,
+    required this.daysToDue,
+  })  : haystack = [tenant.tenantName, tenant.phone, room, building, bed]
+            .join(' ')
+            .toLowerCase(),
+        phoneDigits = tenant.phone.replaceAll(RegExp(r'\D'), '');
+
+  String get key => tenant.tenantId ?? '${tenant.tenantName}/${tenant.bedId}';
+  double get due => math.max(0, rent - paid);
+  bool get needsAttention =>
+      pay == _Pay.overdue ||
+      pay == _Pay.lateHalf ||
+      pay == _Pay.dueToday ||
+      pay == _Pay.partial;
+
+  static List<_TenantRow> build(ManagementLoaded state, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final month = DateFormat('yyyy-MM').format(now);
+    final lastDay = DateTime(now.year, now.month + 1, 0).day;
+
+    final rooms = {for (final r in state.rooms) r.roomId: r};
+    final buildings = {
+      for (final b in state.buildings) b.buildingId: b.buildingName
+    };
+    final bedsByRoom = <String, List<BedModel>>{};
+    final beds = <String?, BedModel>{};
+    for (final bed in state.beds) {
+      bedsByRoom.putIfAbsent(bed.roomId, () => []).add(bed);
+      beds[bed.bedId] = bed;
+    }
+    final paidThisMonth = <String, double>{};
+    for (final p in state.payments) {
+      if (p.paymentMonth != month) continue;
+      // A discount given with a payment settles rent like money does.
+      paidThisMonth[p.tenantId] = (paidThisMonth[p.tenantId] ?? 0) + p.settled;
+    }
+
+    return [
+      for (final t in state.tenants)
+        if (t.active)
+          () {
+            final room = rooms[t.roomId];
+            final bed = beds[t.bedId];
+            final rent = BillingSnapshot.rentForMonth(t, now);
+            final paid = paidThisMonth[t.tenantId] ?? 0;
+            final dueDate =
+                DateTime(now.year, now.month, t.rentDueDay.clamp(1, lastDay));
+            final days = dueDate.difference(today).inDays;
+            final _Pay pay;
+            if (rent < 0.005) {
+              pay = _Pay.noRent;
+            } else if (paid - rent > 0.005) {
+              pay = _Pay.overpaid;
+            } else if (rent - paid < 0.005) {
+              pay = _Pay.paid;
+            } else if (paid > 0) {
+              pay = days < 0 ? _Pay.lateHalf : _Pay.partial;
+            } else if (days < 0) {
+              pay = _Pay.overdue;
+            } else if (days == 0) {
+              pay = _Pay.dueToday;
+            } else if (days <= 3) {
+              pay = _Pay.dueSoon;
+            } else {
+              pay = _Pay.upcoming;
+            }
+            return _TenantRow(
+              tenant: t,
+              room: room?.displayName(state.rooms) ?? 'Room ${t.roomId}',
+              building: buildings[t.buildingId] ?? '',
+              bed: room != null && bed != null
+                  ? bedLabel(room, bed, bedsByRoom[room.roomId] ?? const [])
+                  : '',
+              rent: rent,
+              paid: paid,
+              pay: pay,
+              daysToDue: days,
+            );
+          }(),
+    ];
   }
+}
+
+class _Summary extends StatelessWidget {
+  final List<_TenantRow> rows;
+  const _Summary({required this.rows});
+
+  @override
+  Widget build(BuildContext context) {
+    final expected = rows.fold<double>(0, (s, r) => s + r.rent);
+    final collected =
+        rows.fold<double>(0, (s, r) => s + math.min(r.paid, r.rent));
+    final late =
+        rows.where((r) => r.pay == _Pay.overdue || r.pay == _Pay.lateHalf);
+    final lateAmount = late.fold<double>(0, (s, r) => s + r.due);
+    final progress =
+        expected <= 0 ? 1.0 : (collected / expected).clamp(0.0, 1.0);
+
+    Widget tile({required Widget child, int flex = 1}) => Expanded(
+          flex: flex,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _line)),
+            child: child,
+          ),
+        );
+    Widget figure(String value, String label, Color color) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(value,
+                  style: TextStyle(
+                      color: color, fontSize: 20, fontWeight: FontWeight.w700)),
+            ),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: _muted, fontSize: 12)),
+          ],
+        );
+
+    return IntrinsicHeight(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        tile(child: figure('${rows.length}', 'Active', _ink)),
+        const SizedBox(width: 10),
+        tile(
+          flex: 2,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              figure(_aed(collected), 'Collected of ${_aed(expected)}',
+                  AppTheme.successColor),
+              const Spacer(),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 5,
+                  color: AppTheme.successColor,
+                  backgroundColor: const Color(0xFFEDEDED),
+                  semanticsLabel: 'Rent collected this month',
+                  semanticsValue: '${(progress * 100).round()}%',
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 10),
+        tile(
+          child: figure(
+            '${late.length}',
+            late.isEmpty ? 'Overdue' : 'Overdue · ${_aed(lateAmount)}',
+            late.isEmpty ? _ink : AppTheme.errorColor,
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _TenantCard extends StatelessWidget {
+  final _TenantRow row;
+  final ManagementLoaded state;
+  const _TenantCard({super.key, required this.row, required this.state});
+
+  TenantModel get tenant => row.tenant;
+
+  void _openBalance(BuildContext context) => context.push(
+      '/tenants/${Uri.encodeComponent(tenant.tenantId ?? '')}/rent-balance');
+
+  Future<void> _call(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await launchUrl(Uri(scheme: 'tel', path: tenant.phone))
+        .catchError((_) => false);
+    if (!ok) {
+      messenger.showSnackBar(
+          SnackBar(content: Text('Could not start a call to ${tenant.phone}')));
+    }
+  }
+
+  void _onMenu(BuildContext context, String value) {
+    switch (value) {
+      case 'transfer':
+        showTenantTransfer(context, tenant);
+      case 'share':
+        openTenantSharing(context, tenant);
+      case 'edit':
+        dialogs.showEditTenantDialog(context, tenant);
+      case 'checkout':
+        dialogs.showCheckoutDialog(context, tenant, state.payments);
+      case 'delete':
+        dialogs.showDeleteTenantDialog(context, tenant);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = _status(row);
+    final hasPhone = tenant.phone.trim().isNotEmpty;
+    final place = [
+      row.room,
+      if (row.building.isNotEmpty) row.building,
+      if (row.bed.isNotEmpty) row.bed,
+    ].join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Material(
+        color: Colors.white,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: _line)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _openBalance(context),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 4, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _Avatar(name: tenant.tenantName, color: status.color),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(tenant.tenantName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: _ink,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(place,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  const TextStyle(color: _muted, fontSize: 13)),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              _Pill(
+                                  icon: status.icon,
+                                  label: status.label,
+                                  color: status.color),
+                              if (tenant.checkoutDate != null)
+                                _Pill(
+                                  icon: CupertinoIcons.square_arrow_right,
+                                  label:
+                                      'Leaves ${DateFormat('d MMM').format(tenant.checkoutDate!)}',
+                                  color: const Color(0xFFB7791F),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    _menu(context),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                child: Row(children: [
+                  _Fact(label: 'Rent', value: _aed(tenant.rentAmount)),
+                  _Fact(
+                      label: 'Due on',
+                      value: '${_ordinal(tenant.rentDueDay)} monthly'),
+                  _Fact(label: 'Advance', value: _aed(tenant.advanceAmount)),
+                ]),
+              ),
+              const Divider(height: 1, color: _line),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Row(children: [
+                  if (hasPhone) ...[
+                    _Action(
+                        icon: CupertinoIcons.phone,
+                        label: 'Call',
+                        onTap: () => _call(context)),
+                    _Action(
+                        icon: CupertinoIcons.chat_bubble_2,
+                        label: 'WhatsApp',
+                        color: _whatsApp,
+                        onTap: () => openTenantWhatsApp(context, tenant)),
+                  ],
+                  _Action(
+                      icon: CupertinoIcons.creditcard,
+                      label: 'Balance',
+                      color: AppTheme.secondaryColor,
+                      onTap: () => _openBalance(context)),
+                ]),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _menu(BuildContext context) {
+    PopupMenuItem<String> item(String value, IconData icon, String label,
+            [Color color = _ink]) =>
+        PopupMenuItem(
+          value: value,
+          child: Row(children: [
+            Icon(icon, size: 19, color: color),
+            const SizedBox(width: 12),
+            Text(label, style: TextStyle(color: color == _ink ? _ink : color)),
+          ]),
+        );
+    return PopupMenuButton<String>(
+      tooltip: 'More actions for ${tenant.tenantName}',
+      icon: const Icon(CupertinoIcons.ellipsis_vertical, size: 20, color: _ink),
+      onSelected: (value) => _onMenu(context, value),
+      itemBuilder: (_) => [
+        item('edit', CupertinoIcons.pencil, 'Edit tenant'),
+        item('transfer', CupertinoIcons.arrow_right_arrow_left,
+            'Transfer to another bed'),
+        item('share', CupertinoIcons.doc_text, 'Invoice & receipts'),
+        const PopupMenuDivider(),
+        item('checkout', CupertinoIcons.square_arrow_right, 'Check out',
+            const Color(0xFFB7791F)),
+        item('delete', CupertinoIcons.trash, 'Delete tenant',
+            AppTheme.errorColor),
+      ],
+    );
+  }
+}
+
+class _StatusView {
+  final String label;
+  final IconData icon;
+  final Color color;
+  const _StatusView(this.label, this.icon, this.color);
+}
+
+_StatusView _status(_TenantRow row) {
+  switch (row.pay) {
+    case _Pay.overdue:
+      final late = -row.daysToDue;
+      return _StatusView('Overdue ${late}d · ${_aed(row.due)}',
+          CupertinoIcons.exclamationmark_circle_fill, AppTheme.errorColor);
+    case _Pay.lateHalf:
+      return _StatusView('Partly paid · ${_aed(row.due)} overdue',
+          CupertinoIcons.exclamationmark_circle_fill, AppTheme.errorColor);
+    case _Pay.dueToday:
+      return _StatusView('Due today · ${_aed(row.due)}',
+          CupertinoIcons.clock_fill, const Color(0xFFB7791F));
+    case _Pay.partial:
+      return _StatusView('Partly paid · ${_aed(row.due)} left',
+          CupertinoIcons.circle_lefthalf_fill, const Color(0xFFB7791F));
+    case _Pay.dueSoon:
+      return _StatusView(
+          'Due in ${row.daysToDue} day${row.daysToDue == 1 ? '' : 's'}',
+          CupertinoIcons.clock,
+          const Color(0xFFB7791F));
+    case _Pay.upcoming:
+      return _StatusView(
+          'Due in ${row.daysToDue} days', CupertinoIcons.clock, _muted);
+    case _Pay.noRent:
+      return const _StatusView(
+          'No rent this month', CupertinoIcons.minus_circle, _muted);
+    case _Pay.paid:
+      return const _StatusView('Paid this month',
+          CupertinoIcons.checkmark_circle_fill, AppTheme.successColor);
+    case _Pay.overpaid:
+      return _StatusView('Paid · ${_aed(row.paid - row.rent)} credit',
+          CupertinoIcons.checkmark_circle_fill, AppTheme.successColor);
+  }
+}
+
+class _Avatar extends StatelessWidget {
+  final String name;
+  final Color color;
+  const _Avatar({required this.name, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final initials = parts.isEmpty
+        ? '?'
+        : (parts.first[0] + (parts.length > 1 ? parts.last[0] : ''))
+            .toUpperCase();
+    return Container(
+      width: 44,
+      height: 44,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .10),
+        shape: BoxShape.circle,
+        border: Border.all(color: color.withValues(alpha: .35), width: 1.5),
+      ),
+      child: Text(initials,
+          style: TextStyle(
+              color: color == _muted ? _ink : color,
+              fontWeight: FontWeight.w700,
+              fontSize: 15)),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  const _Pill({required this.icon, required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .09),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+          ),
+        ]),
+      );
+}
+
+class _Fact extends StatelessWidget {
+  final String label, value;
+  const _Fact({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(color: _muted, fontSize: 11)),
+            const SizedBox(height: 2),
+            Text(value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: _ink, fontSize: 14, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      );
+}
+
+class _Action extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+  const _Action(
+      {required this.icon,
+      required this.label,
+      required this.onTap,
+      this.color = _ink});
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: TextButton.icon(
+          onPressed: onTap,
+          icon: Icon(icon, size: 18),
+          label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          style: TextButton.styleFrom(
+            foregroundColor: color,
+            minimumSize: const Size(0, 44),
+            textStyle: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                decoration: TextDecoration.none),
+          ),
+        ),
+      );
+}
+
+String _ordinal(int n) {
+  if (n % 100 >= 11 && n % 100 <= 13) return '${n}th';
+  return '$n${switch (n % 10) { 1 => 'st', 2 => 'nd', 3 => 'rd', _ => 'th' }}';
 }
