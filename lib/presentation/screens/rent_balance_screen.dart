@@ -20,6 +20,10 @@ import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/sharing_actions.dart';
 import '../widgets/tenant_history_view.dart';
+import '../widgets/add_tenant_form.dart' show bedLabel, ordinalDay;
+import '../widgets/tenant_dialogs.dart'
+    show showCheckoutDialog, showEditTenantDialog;
+import 'package:url_launcher/url_launcher.dart';
 
 const _line = Color(0xFFEDEDED);
 final _day = DateFormat('d MMM');
@@ -62,80 +66,121 @@ class RentBalanceScreen extends StatelessWidget {
         final tenant = stay ?? booking?.toTenant();
         if (tenant == null) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Rent')),
+            appBar: AppBar(title: const Text('Tenant')),
             body: state.isLoading
                 ? const SkeletonDetail()
                 : const Center(child: Text('Tenant not found.')),
           );
         }
-        final room = state.rooms
-            .where((r) => r.roomId == tenant.roomId)
-            .firstOrNull
-            ?.displayName(state.rooms);
-        final status = switch ((stay, booking?.status)) {
-          (null, BookingStatus.cancelled) => 'Booking cancelled',
-          (null, BookingStatus.reserved) => 'Reserved',
-          _ when tenant.isCheckedOut => 'Checked out',
-          _ when !tenant.active => 'Inactive',
-          _ when tenant.checkoutDate != null => 'Checkout scheduled',
-          _ => 'Active',
+        final roomModel =
+            state.rooms.where((r) => r.roomId == tenant.roomId).firstOrNull;
+        final roomBeds =
+            state.beds.where((b) => b.roomId == tenant.roomId).toList();
+        final bedModel =
+            roomBeds.where((b) => b.bedId == tenant.bedId).firstOrNull;
+        final place = [
+          roomModel?.displayName(state.rooms),
+          if (roomModel != null && bedModel != null)
+            bedLabel(roomModel, bedModel, roomBeds),
+          state.buildings
+              .where((b) => b.buildingId == tenant.buildingId)
+              .firstOrNull
+              ?.buildingName,
+        ].nonNulls.where((s) => s.isNotEmpty).join(' · ');
+        final (status, statusColor) = switch ((stay, booking?.status)) {
+          (null, BookingStatus.cancelled) => (
+              'Booking cancelled',
+              AppTheme.secondaryTextColor
+            ),
+          (null, BookingStatus.reserved) => (
+              'Reserved',
+              AppTheme.secondaryColor
+            ),
+          _ when tenant.isCheckedOut => (
+              'Checked out',
+              AppTheme.secondaryTextColor
+            ),
+          _ when !tenant.active => ('Inactive', AppTheme.secondaryTextColor),
+          _ when tenant.checkoutDate != null => (
+              'Leaves ${_day.format(tenant.checkoutDate!)}',
+              Colors.orange
+            ),
+          _ => ('Active', AppTheme.successColor),
         };
         final hasBalance = stay != null && (stay.active || stay.isCheckedOut);
+        final ledger = hasBalance
+            ? TenantLedger.build(
+                tenant: tenant,
+                payments: paymentsWithBookingRent(
+                  state.payments,
+                  [if (booking != null) booking],
+                ).toList(),
+                expenses: state.expenses,
+                now: clock(),
+              )
+            : null;
         final history = RefreshIndicator(
           color: AppTheme.primaryColor,
           onRefresh: () => refreshWorkspace(context),
           child: TenantHistoryView(state: state, tenant: tenant),
         );
+        final header = _ProfileHeader(
+          tenant: tenant,
+          place: place,
+          status: status,
+          statusColor: statusColor,
+          showRent: stay != null,
+          onShare: hasBalance ? () => openTenantSharing(context, tenant) : null,
+        );
 
         final screen = Scaffold(
-          backgroundColor: AppTheme.backgroundColor,
+          backgroundColor: _page,
           appBar: AppBar(
-            backgroundColor: AppTheme.backgroundColor,
+            backgroundColor: _page,
             scrolledUnderElevation: 0,
-            title:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(tenant.tenantName,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              Text([if (room != null) room, status].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 13, color: AppTheme.secondaryTextColor)),
-            ]),
+            title: const Text('Tenant'),
             actions: [
-              if (hasBalance)
-                IconButton(
-                  tooltip: 'WhatsApp, invoice & receipts',
-                  icon: const Icon(CupertinoIcons.square_arrow_up),
-                  onPressed: () => openTenantSharing(context, tenant),
+              if (stay != null && stay.active)
+                PopupMenuButton<String>(
+                  tooltip: 'More actions',
+                  icon: const Icon(CupertinoIcons.ellipsis_vertical),
+                  onSelected: (action) => action == 'edit'
+                      ? showEditTenantDialog(context, stay)
+                      : showCheckoutDialog(context, stay, state.payments),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'edit', child: Text('Edit details')),
+                    PopupMenuItem(value: 'checkout', child: Text('Check out')),
+                  ],
                 ),
             ],
-            bottom: hasBalance
-                ? const TabBar(tabs: [Tab(text: 'Rent'), Tab(text: 'History')])
-                : null,
           ),
           body: hasBalance
-              ? TabBarView(children: [
-                  _rentView(
-                    context,
-                    TenantLedger.build(
-                      tenant: tenant,
-                      payments: paymentsWithBookingRent(
-                        state.payments,
-                        [if (booking != null) booking],
-                      ).toList(),
-                      expenses: state.expenses,
-                      now: clock(),
-                    ),
-                  ),
-                  history,
-                ])
-              : history,
+              ? NestedScrollView(
+                  headerSliverBuilder: (context, _) => [
+                    SliverToBoxAdapter(child: _centred(header)),
+                    const SliverPersistentHeader(
+                        pinned: true, delegate: _TabsHeader()),
+                  ],
+                  body: TabBarView(children: [
+                    _rentView(context, ledger!),
+                    history,
+                  ]),
+                )
+              : NestedScrollView(
+                  headerSliverBuilder: (context, _) =>
+                      [SliverToBoxAdapter(child: _centred(header))],
+                  body: history,
+                ),
         );
         return hasBalance
             ? DefaultTabController(length: 2, child: screen)
             : screen;
       });
+
+  static Widget _centred(Widget child) => Center(
+        child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 860), child: child),
+      );
 
   Widget _rentView(BuildContext context, TenantLedger ledger) {
     final tenant = ledger.tenant;
@@ -143,59 +188,47 @@ class RentBalanceScreen extends StatelessWidget {
     return RefreshIndicator(
       color: AppTheme.primaryColor,
       onRefresh: () => refreshWorkspace(context),
-      child: ListView(
-        key: PageStorageKey('tenant-rent-$tenantId'),
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
-        children: [
-          _Summary(ledger: ledger),
-          if (tenant.active) ...[
-            const SizedBox(height: 20),
-            const _SectionTitle('Upcoming', trailing: 'next 3 months'),
-            _UpcomingCard(ledger: ledger),
-            const SizedBox(height: 20),
-            _SectionTitle('Monthly extras',
-                trailing: tenant.monthlyExtras.isEmpty
-                    ? null
-                    : '${tenant.monthlyExtras.length}'),
-            _ExtrasCard(ledger: ledger),
-          ] else if (tenant.monthlyExtras.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            const _SectionTitle('Monthly extras'),
-            _ExtrasCard(ledger: ledger),
-          ],
-          const SizedBox(height: 20),
-          _SectionTitle('Months', trailing: '${ledger.months.length}'),
-          _Card(children: [
-            for (final month in ledger.months)
-              _MonthRow(
-                  month: month,
-                  now: ledger.now,
-                  onRecord: () => showRecordPaymentSheet(context, ledger,
-                      month: month.month)),
-          ]),
-          const SizedBox(height: 20),
-          _SectionTitle('Payments',
-              trailing: payments.isEmpty ? null : '${payments.length}'),
-          if (payments.isEmpty)
-            const _Card(children: [
-              Padding(
-                padding: EdgeInsets.all(20),
-                child: Text('No payments recorded yet.',
-                    style: TextStyle(color: AppTheme.secondaryTextColor)),
-              ),
-            ])
-          else
-            _Card(children: [
-              for (final item in payments)
-                if (item is PaymentModel && item.isExtra)
-                  _ExtraPaymentRow(payment: item)
-                else if (item is PaymentModel)
-                  _PaymentRow(payment: item, tenant: tenant)
-                else
-                  _RefundRow(refund: item as ExpenseModel),
-            ]),
-        ],
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 860),
+          child: ListView(
+            key: PageStorageKey('tenant-rent-$tenantId'),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+            children: [
+              _Summary(ledger: ledger),
+              if (tenant.active) ...[
+                const SizedBox(height: 24),
+                const _SectionTitle('Upcoming', trailing: 'next 3 months'),
+                _UpcomingCard(ledger: ledger),
+                const SizedBox(height: 24),
+                _SectionTitle('Monthly extras',
+                    trailing: tenant.monthlyExtras.isEmpty
+                        ? null
+                        : '${tenant.monthlyExtras.length}'),
+                _ExtrasCard(ledger: ledger),
+              ] else if (tenant.monthlyExtras.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                const _SectionTitle('Monthly extras'),
+                _ExtrasCard(ledger: ledger),
+              ],
+              const SizedBox(height: 24),
+              _SectionTitle('Months', trailing: '${ledger.months.length}'),
+              _Card(children: [
+                for (final month in ledger.months)
+                  _MonthRow(
+                      month: month,
+                      now: ledger.now,
+                      onRecord: () => showRecordPaymentSheet(context, ledger,
+                          month: month.month)),
+              ]),
+              const SizedBox(height: 24),
+              _SectionTitle('Payments',
+                  trailing: payments.isEmpty ? null : '${payments.length}'),
+              _PaymentsCard(items: payments, tenant: tenant),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -205,6 +238,266 @@ class RentBalanceScreen extends StatelessWidget {
         item is PaymentModel ? item.paidDate : (item as ExpenseModel).date;
     return [...ledger.payments, ...ledger.extras, ...ledger.refunds]
       ..sort((a, b) => date(b).compareTo(date(a)));
+  }
+}
+
+const _page = Color(0xFFF7F7F5);
+
+/// Who the tenant is, where they stay, and one-tap ways to reach them.
+class _ProfileHeader extends StatelessWidget {
+  final TenantModel tenant;
+  final String place;
+  final String status;
+  final Color statusColor;
+
+  /// False for a booking that never became a stay: no rent facts yet.
+  final bool showRent;
+  final VoidCallback? onShare;
+  const _ProfileHeader({
+    required this.tenant,
+    required this.place,
+    required this.status,
+    required this.statusColor,
+    required this.showRent,
+    this.onShare,
+  });
+
+  String get _initials {
+    final parts = tenant.tenantName.trim().split(RegExp(r'\s+'));
+    return parts
+        .where((p) => p.isNotEmpty)
+        .take(2)
+        .map((p) => p[0].toUpperCase())
+        .join();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = tenant.phone.trim();
+    final rent = tenant.rentAmount - tenant.monthlyDiscount;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          CircleAvatar(
+            radius: 26,
+            backgroundColor: AppTheme.primaryColor.withValues(alpha: .1),
+            child: Text(_initials.isEmpty ? '?' : _initials,
+                style: const TextStyle(
+                    color: AppTheme.primaryColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 18)),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(tenant.tenantName,
+                  key: const ValueKey('tenant-name'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.textColor)),
+              const SizedBox(height: 4),
+              Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: .12),
+                          borderRadius: BorderRadius.circular(999)),
+                      child: Text(status,
+                          key: const ValueKey('tenant-status'),
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: statusColor)),
+                    ),
+                    if (place.isNotEmpty)
+                      Text(place,
+                          style: const TextStyle(
+                              fontSize: 13,
+                              color: AppTheme.secondaryTextColor)),
+                  ]),
+            ]),
+          ),
+        ]),
+        if (phone.isNotEmpty || onShare != null) ...[
+          const SizedBox(height: 14),
+          Row(children: [
+            if (phone.isNotEmpty) ...[
+              _Contact(
+                  icon: CupertinoIcons.phone,
+                  label: 'Call',
+                  onTap: () => launchUrl(Uri(scheme: 'tel', path: phone))),
+              const SizedBox(width: 8),
+              _Contact(
+                  icon: CupertinoIcons.chat_bubble,
+                  label: 'WhatsApp',
+                  color: const Color(0xff128c7e),
+                  onTap: () => openTenantWhatsApp(context, tenant)),
+            ],
+            if (onShare != null) ...[
+              if (phone.isNotEmpty) const SizedBox(width: 8),
+              _Contact(
+                  icon: CupertinoIcons.doc_text,
+                  label: 'Invoice',
+                  onTap: onShare!),
+            ],
+          ]),
+        ],
+        if (showRent) ...[
+          const SizedBox(height: 12),
+          // One swipeable line, so the header stays short on small phones.
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              for (final (i, fact) in [
+                _Figure('Moved in', _fullDay.format(tenant.joiningDate)),
+                _Figure(
+                    'Rent',
+                    tenant.monthlyDiscount > 0
+                        ? '${formatMoney(rent)}/mo · ${formatMoney(tenant.monthlyDiscount)} off'
+                        : '${formatMoney(rent)}/mo'),
+                _Figure('Due on', 'the ${ordinalDay(tenant.rentDueDay)}'),
+                if (phone.isNotEmpty) _Figure('Phone', phone),
+              ].indexed) ...[
+                if (i > 0)
+                  Container(
+                      width: 1,
+                      height: 28,
+                      margin: const EdgeInsets.symmetric(horizontal: 14),
+                      color: _line),
+                fact,
+              ],
+            ]),
+          ),
+        ],
+      ]),
+    );
+  }
+}
+
+/// A compact contact button: icon beside label.
+class _Contact extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+  const _Contact(
+      {required this.icon,
+      required this.label,
+      required this.onTap,
+      this.color = AppTheme.textColor});
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: _line)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+              child:
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(icon, size: 17, color: color),
+                const SizedBox(width: 6),
+                Flexible(
+                    child: Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: color))),
+              ]),
+            ),
+          ),
+        ),
+      );
+}
+
+/// The Rent / History tabs, pinned under the app bar while scrolling.
+class _TabsHeader extends SliverPersistentHeaderDelegate {
+  const _TabsHeader();
+  static const _height = 48.0;
+  @override
+  double get minExtent => _height;
+  @override
+  double get maxExtent => _height;
+  @override
+  bool shouldRebuild(covariant SliverPersistentHeaderDelegate old) => false;
+
+  @override
+  Widget build(BuildContext context, double shrink, bool overlaps) => Container(
+        color: _page,
+        alignment: Alignment.center,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 860),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: TabBar(
+              dividerColor: _line,
+              indicatorSize: TabBarIndicatorSize.tab,
+              labelStyle: TextStyle(fontWeight: FontWeight.w700),
+              tabs: [Tab(text: 'Rent'), Tab(text: 'History')],
+            ),
+          ),
+        ),
+      );
+}
+
+/// Payments and refunds for this stay; the newest five first, the rest on
+/// request.
+class _PaymentsCard extends StatefulWidget {
+  final List<Object> items;
+  final TenantModel tenant;
+  const _PaymentsCard({required this.items, required this.tenant});
+  @override
+  State<_PaymentsCard> createState() => _PaymentsCardState();
+}
+
+class _PaymentsCardState extends State<_PaymentsCard> {
+  static const _preview = 5;
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.items;
+    if (items.isEmpty) {
+      return const _Card(children: [
+        Padding(
+          padding: EdgeInsets.all(20),
+          child: Text('No payments recorded yet.',
+              style: TextStyle(color: AppTheme.secondaryTextColor)),
+        ),
+      ]);
+    }
+    final shown = _all ? items : items.take(_preview).toList();
+    return _Card(children: [
+      for (final item in shown)
+        if (item is PaymentModel && item.isExtra)
+          _ExtraPaymentRow(payment: item)
+        else if (item is PaymentModel)
+          _PaymentRow(payment: item, tenant: widget.tenant)
+        else
+          _RefundRow(refund: item as ExpenseModel),
+      if (items.length > _preview)
+        TextButton(
+          onPressed: () => setState(() => _all = !_all),
+          child: Text(_all ? 'Show fewer' : 'Show all ${items.length}'),
+        ),
+    ]);
   }
 }
 
@@ -277,9 +570,10 @@ class _Summary extends StatelessWidget {
         ]),
       ),
       const Divider(height: 1, color: _line),
-      Padding(
+      Container(
+        color: const Color(0xFFFAFAFA),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Wrap(spacing: 20, runSpacing: 8, children: [
+        child: Wrap(spacing: 24, runSpacing: 10, children: [
           _Figure('Rent so far', formatMoney(ledger.rentCharged)),
           _Figure('Paid', formatMoney(ledger.paid)),
           if (ledger.discounts > 0)
@@ -384,6 +678,18 @@ class _MonthRow extends StatelessWidget {
                   '${month.discount > 0 ? ' · ${formatMoney(month.discount)} off' : ''}',
                   style: const TextStyle(
                       fontSize: 13, color: AppTheme.secondaryTextColor)),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: month.rent <= 0
+                      ? 1
+                      : (month.paid / month.rent).clamp(0.0, 1.0),
+                  minHeight: 4,
+                  color: color,
+                  backgroundColor: const Color(0xFFF0F0F0),
+                ),
+              ),
             ]),
           ),
           const SizedBox(width: 8),

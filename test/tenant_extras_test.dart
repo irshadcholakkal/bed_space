@@ -210,6 +210,9 @@ void main() {
       expect(find.text('Parking · November'), findsOneWidget);
       expect(find.text('Parking'), findsOneWidget, reason: 'monthly extras');
       expect(find.textContaining('a month · since Nov 2026'), findsOneWidget);
+      // Payments sit below the profile header and months: scroll to them.
+      await tester.dragUntilVisible(find.text('Laundry · for November'),
+          find.byType(ListView).first, const Offset(0, -200));
       expect(find.text('Laundry · for November'), findsOneWidget);
       expect(find.text('Extras received'), findsOneWidget);
       expect(find.text('All paid up'), findsOneWidget,

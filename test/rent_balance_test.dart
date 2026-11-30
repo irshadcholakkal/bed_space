@@ -152,6 +152,13 @@ void main() {
 
     testWidgets('leads with what is owed and since when', (tester) async {
       await pump(tester, [_pay(500, '2026-09'), _pay(1000, '2026-10')]);
+      // Profile header: who, status, how to reach them, key facts.
+      expect(find.byKey(const ValueKey('tenant-name')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tenant-status')), findsOneWidget);
+      expect(find.text('Call'), findsOneWidget);
+      expect(find.text('WhatsApp'), findsOneWidget);
+      expect(find.text('Moved in'), findsOneWidget);
+      expect(find.text('16 Sep 2026'), findsOneWidget);
       expect(find.text('AED 1,000 to pay'), findsOneWidget);
       expect(find.text('AED 1,000 overdue since 5 Nov'), findsOneWidget);
       expect(find.text('Overdue'), findsOneWidget);
@@ -251,6 +258,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Room history'), findsOneWidget);
+      expect(find.textContaining('2 stays · with you since 1 Jun 2026'),
+          findsOneWidget);
+      expect(find.text('Now'), findsOneWidget); // only the current room
       expect(find.text('Room 303'), findsOneWidget);
       expect(find.textContaining('From 18 Oct 2026'), findsOneWidget);
       expect(find.textContaining('16 Sep 2026 – 18 Oct 2026'), findsOneWidget);
