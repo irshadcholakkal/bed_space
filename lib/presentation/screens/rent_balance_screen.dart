@@ -1,4 +1,4 @@
-/// Per-tenant rent balance, payment history and payment entry.
+/// Per-tenant rent: what is owed, month by month, and every payment.
 library;
 
 import 'package:flutter/cupertino.dart';
@@ -6,905 +6,575 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import '../blocs/management/management_bloc.dart';
-import '../../data/models/tenant_model.dart';
-import '../../data/models/payment_model.dart';
-import '../../data/models/expense_model.dart';
-import '../theme/app_theme.dart';
-import '../widgets/sharing_actions.dart';
 import '../../data/models/billing_snapshot.dart';
-import '../widgets/refresh_workspace.dart';
+import '../../data/models/expense_model.dart';
+import '../../data/models/payment_model.dart';
+import '../../data/models/tenant_ledger.dart';
+import '../../data/models/tenant_model.dart';
+import '../theme/app_theme.dart';
+import '../widgets/form_sheet.dart';
 import '../widgets/page_status.dart';
-import '../widgets/form_sheet.dart' show parseMoney;
+import '../widgets/refresh_workspace.dart';
+import '../widgets/sharing_actions.dart';
 
-class RentBalanceScreen extends StatefulWidget {
+const _line = Color(0xFFEDEDED);
+final _day = DateFormat('d MMM');
+final _monthName = DateFormat('MMMM yyyy');
+
+/// What a month's status means, in words and colour.
+(String, Color) _monthStatus(BillingSnapshot month, DateTime now) =>
+    switch (month.status(now)) {
+      'Overpaid' => ('Paid + extra', AppTheme.successColor),
+      'Paid' => ('Paid', AppTheme.successColor),
+      'Partially paid' when DateUtils.dateOnly(now).isAfter(month.dueDate) => (
+          'Part paid · late',
+          AppTheme.errorColor
+        ),
+      'Partially paid' => ('Part paid', Colors.orange),
+      'Overdue' => ('Overdue', AppTheme.errorColor),
+      'Due today' => ('Due today', Colors.orange),
+      _ => ('Due ${_day.format(month.dueDate)}', AppTheme.secondaryTextColor),
+    };
+
+class RentBalanceScreen extends StatelessWidget {
   final String tenantId;
 
-  const RentBalanceScreen({super.key, required this.tenantId});
+  /// Replaceable in tests.
+  final DateTime Function() clock;
+  const RentBalanceScreen(
+      {super.key, required this.tenantId, this.clock = DateTime.now});
 
   @override
-  State<RentBalanceScreen> createState() => _RentBalanceScreenState();
+  Widget build(BuildContext context) =>
+      BlocBuilder<ManagementBloc, ManagementState>(builder: (context, state) {
+        if (state is! ManagementLoaded) {
+          return const Scaffold(body: SkeletonDetail());
+        }
+        final tenant =
+            state.tenants.where((t) => t.tenantId == tenantId).firstOrNull ??
+                state.bookings
+                    .where((b) => b.bookingId == tenantId)
+                    .map((b) => b.toTenant())
+                    .firstOrNull;
+        if (tenant == null) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('Rent')),
+            body: state.isLoading
+                ? const SkeletonDetail()
+                : const Center(child: Text('Tenant not found.')),
+          );
+        }
+        final ledger = TenantLedger.build(
+            tenant: tenant,
+            payments: [
+              ...state.payments,
+              ...state.bookings
+                  .where((b) => b.bookingId == tenantId)
+                  .map((b) => b.rentPayment)
+                  .whereType<PaymentModel>(),
+            ],
+            expenses: state.expenses,
+            now: clock());
+        final room = state.rooms
+            .where((r) => r.roomId == tenant.roomId)
+            .firstOrNull
+            ?.displayName(state.rooms);
+
+        return Scaffold(
+          backgroundColor: AppTheme.backgroundColor,
+          appBar: AppBar(
+            backgroundColor: AppTheme.backgroundColor,
+            scrolledUnderElevation: 0,
+            title:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(tenant.tenantName,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              Text(
+                  [
+                    if (room != null) room,
+                    tenant.active ? 'Rent' : 'Checked out',
+                  ].join(' · '),
+                  style: const TextStyle(
+                      fontSize: 13, color: AppTheme.secondaryTextColor)),
+            ]),
+            actions: [
+              IconButton(
+                tooltip: 'WhatsApp, invoice & receipts',
+                icon: const Icon(CupertinoIcons.square_arrow_up),
+                onPressed: () => openTenantSharing(context, tenant),
+              ),
+            ],
+          ),
+          body: RefreshIndicator(
+            color: AppTheme.primaryColor,
+            onRefresh: () => refreshWorkspace(context),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+              children: [
+                _Summary(ledger: ledger),
+                const SizedBox(height: 20),
+                _SectionTitle('Months', trailing: '${ledger.months.length}'),
+                _Card(children: [
+                  for (final month in ledger.months)
+                    _MonthRow(
+                        month: month,
+                        now: ledger.now,
+                        onRecord: () => showRecordPaymentSheet(context, ledger,
+                            month: month.month)),
+                ]),
+                const SizedBox(height: 20),
+                _SectionTitle('Payments',
+                    trailing: ledger.payments.isEmpty
+                        ? null
+                        : '${ledger.payments.length}'),
+                if (ledger.payments.isEmpty && ledger.refunds.isEmpty)
+                  const _Card(children: [
+                    Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Text('No payments recorded yet.',
+                          style: TextStyle(color: AppTheme.secondaryTextColor)),
+                    ),
+                  ])
+                else
+                  _Card(children: [
+                    for (final item in _history(ledger))
+                      if (item is PaymentModel)
+                        _PaymentRow(payment: item, tenant: tenant)
+                      else
+                        _RefundRow(refund: item as ExpenseModel),
+                  ]),
+              ],
+            ),
+          ),
+        );
+      });
+
+  static List<Object> _history(TenantLedger ledger) {
+    DateTime date(Object item) =>
+        item is PaymentModel ? item.paidDate : (item as ExpenseModel).date;
+    return [...ledger.payments, ...ledger.refunds]
+      ..sort((a, b) => date(b).compareTo(date(a)));
+  }
 }
 
-class _RentBalanceScreenState extends State<RentBalanceScreen> {
-  @override
-  initState() {
-    super.initState();
-    // Load tenant balance when screen initializes
-    context.read<ManagementBloc>().add(LoadTenantBalance(widget.tenantId));
-  }
+/// The answer first: owed, paid up, or credit; then what to do about it.
+class _Summary extends StatelessWidget {
+  final TenantLedger ledger;
+  const _Summary({required this.ledger});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppTheme.backgroundColor,
-      appBar: AppBar(
-        title: Text(
-          'Rent Balance',
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: AppTheme.textColor,
-                fontWeight: FontWeight.bold,
-              ),
-        ),
-        backgroundColor: AppTheme.backgroundColor,
-        elevation: 0,
-        centerTitle: false,
-        actions: [
-          IconButton(
-            icon: const Icon(
-              CupertinoIcons.plus_circle,
-              color: AppTheme.primaryColor,
-            ),
-            tooltip: 'Add Payment',
-            onPressed: () => _showAddPaymentDialog(context),
-          ),
-        ],
-      ),
-      body: BlocBuilder<ManagementBloc, ManagementState>(
-        builder: (context, state) {
-          if (state is ManagementInitial) {
-            context.read<ManagementBloc>().add(
-                  LoadTenantBalance(widget.tenantId),
-                );
-            return const SkeletonDetail();
-          }
-
-          if (state is ManagementLoaded) {
-            // If we are loading specifically for this screen, show indicator?
-            // Logic is tricky because ManagementLoaded is shared.
-            // We can check if tenantBalance matches our ID or just show what we have.
-
-            final balance = state.tenantBalance;
-            if (balance.isEmpty && state.isLoading) {
-              return const SkeletonDetail();
-            }
-
-            // If we have data, show it.
-            if (balance.isNotEmpty) {
-              final totalDue = balance['totalDue'] as double? ?? 0.0;
-              final totalPaid = balance['totalPaid'] as double? ?? 0.0;
-              final rentBalance = balance['balance'] as double? ?? 0.0;
-              // Check if payments is List<PaymentModel> or List<dynamic>
-              final payments =
-                  (balance['payments'] as List?)?.cast<PaymentModel>() ?? [];
-
-              final tenant = balance['tenant'] as TenantModel?;
-              final totalRefunded = balance['totalRefunded'] as double? ?? 0.0;
-              final expenses =
-                  (balance['expenses'] as List?)?.cast<ExpenseModel>() ?? [];
-              final stayDays = balance['stayDays'] as int? ?? 0;
-
-              if (tenant == null) {
-                return const Center(child: Text('Tenant details not found'));
-              }
-
-              return RefreshIndicator(
-                color: AppTheme.primaryColor,
-                onRefresh: () async {
-                  if (!await refreshWorkspace(context) || !context.mounted) {
-                    return;
-                  }
-                  context.read<ManagementBloc>().add(
-                        LoadTenantBalance(widget.tenantId),
-                      );
-                },
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: EdgeInsets.zero, // Padding moved to internal column
-                  child: Column(
-                    children: [
-                      if (state.isLoading)
-                        const LinearProgressIndicator(
-                          color: AppTheme.primaryColor,
-                          backgroundColor: Colors.transparent,
-                          minHeight: 2,
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Balance Summary
-                            Container(
-                              padding: const EdgeInsets.all(24),
-                              decoration: AppTheme.cardDecoration,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      CircleAvatar(
-                                        backgroundColor: AppTheme.primaryColor
-                                            .withValues(alpha: 0.1),
-                                        child: Text(
-                                          tenant.tenantName[0].toUpperCase(),
-                                          style: const TextStyle(
-                                            color: AppTheme.primaryColor,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 16),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              tenant.tenantName,
-                                              style: const TextStyle(
-                                                fontSize: 20,
-                                                fontWeight: FontWeight.bold,
-                                                color: AppTheme.textColor,
-                                              ),
-                                            ),
-                                            if (!tenant.active)
-                                              Container(
-                                                margin: const EdgeInsets.only(
-                                                  top: 4,
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 8,
-                                                  vertical: 2,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: AppTheme.errorColor
-                                                      .withValues(alpha: 0.1),
-                                                  borderRadius:
-                                                      BorderRadius.circular(4),
-                                                ),
-                                                child: const Text(
-                                                  'CHECKED OUT',
-                                                  style: TextStyle(
-                                                    color: AppTheme.errorColor,
-                                                    fontSize: 10,
-                                                    fontWeight: FontWeight.bold,
-                                                  ),
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 24),
-                                  _buildBalanceRow(
-                                    'Total Due',
-                                    'د.إ${totalDue.toStringAsFixed(0)}',
-                                    AppTheme.textColor,
-                                  ),
-                                  _buildBalanceRow(
-                                    'Total Paid',
-                                    'د.إ${totalPaid.toStringAsFixed(0)}',
-                                    AppTheme.successColor,
-                                  ),
-                                  if (totalRefunded > 0)
-                                    _buildBalanceRow(
-                                      'Amount Returned',
-                                      'د.إ${totalRefunded.toStringAsFixed(0)}',
-                                      AppTheme.warningColor,
-                                    ),
-                                  Divider(
-                                    height: 32,
-                                    color: Colors.grey.withValues(alpha: 0.1),
-                                  ),
-                                  _buildBalanceRow(
-                                    rentBalance > 1
-                                        ? 'Net Amount Owed'
-                                        : rentBalance < -1
-                                            ? 'Net Credit'
-                                            : 'Settle Clean',
-                                    'د.إ${rentBalance.abs().toStringAsFixed(0)}',
-                                    rentBalance > 1
-                                        ? AppTheme.errorColor
-                                        : rentBalance < -1
-                                            ? AppTheme.successColor
-                                            : AppTheme.textColor,
-                                    isBold: true,
-                                  ),
-                                  if (rentBalance > 0)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: Text(
-                                        'Outstanding (Overdue)',
-                                        style: TextStyle(
-                                          color: AppTheme.errorColor
-                                              .withValues(alpha: 0.8),
-                                          fontSize: 12,
-                                          fontStyle: FontStyle.italic,
-                                        ),
-                                      ),
-                                    ),
-                                  if (rentBalance < 0)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: Text(
-                                        'Advance/Overpayment',
-                                        style: TextStyle(
-                                          color: AppTheme.successColor
-                                              .withValues(alpha: 0.8),
-                                          fontSize: 12,
-                                          fontStyle: FontStyle.italic,
-                                        ),
-                                      ),
-                                    ),
-                                  if (!tenant.active)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 16),
-                                      child: Container(
-                                        padding: const EdgeInsets.all(12),
-                                        decoration: BoxDecoration(
-                                          color: AppTheme.primaryColor
-                                              .withValues(alpha: 0.05),
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          border: Border.all(
-                                            color: AppTheme.primaryColor
-                                                .withValues(alpha: 0.1),
-                                          ),
-                                        ),
-                                        child: Column(
-                                          children: [
-                                            _buildBalanceRow(
-                                              'Total Stay',
-                                              '$stayDays Days',
-                                              AppTheme.secondaryTextColor,
-                                            ),
-                                            _buildBalanceRow(
-                                              'Stay Cost',
-                                              'د.إ${totalDue.toStringAsFixed(0)}',
-                                              AppTheme.secondaryTextColor,
-                                            ),
-                                            if (totalRefunded > 0)
-                                              _buildBalanceRow(
-                                                'Money Returned',
-                                                'د.إ${totalRefunded.toStringAsFixed(0)}',
-                                                AppTheme.warningColor,
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 32),
-
-                            // Monthly Breakdown
-                            Text(
-                              'Monthly Breakdown',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleLarge
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                    color: AppTheme.textColor,
-                                  ),
-                            ),
-                            const SizedBox(height: 16),
-                            ..._buildMonthlyBreakdown(tenant, payments),
-                            const SizedBox(height: 32),
-
-                            // Activity History
-                            Text(
-                              'Activity History',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleLarge
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                    color: AppTheme.textColor,
-                                  ),
-                            ),
-                            const SizedBox(height: 16),
-                            if (payments.isEmpty && expenses.isEmpty)
-                              Container(
-                                padding: const EdgeInsets.all(24),
-                                decoration: AppTheme.cardDecoration,
-                                child: const Center(
-                                  child: Text(
-                                    'No history recorded',
-                                    style: TextStyle(
-                                      color: AppTheme.secondaryTextColor,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else
-                              ..._buildActivityHistory(payments, expenses),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+    final owed = ledger.owed;
+    final overdue = ledger.overdue;
+    final late = ledger.oldestOverdue;
+    final (headline, color, note) = owed > 0
+        ? (
+            '${formatMoney(owed)} to pay',
+            overdue > 0 ? AppTheme.errorColor : Colors.orange,
+            overdue > 0
+                ? '${formatMoney(overdue)} overdue since '
+                    '${_day.format(late!.dueDate)}'
+                    '${ledger.openMonths.length > 1 ? ' · ${ledger.openMonths.length} months open' : ''}'
+                : 'Next due ${_day.format(ledger.openMonths.first.dueDate)}'
+          )
+        : ledger.credit > 0
+            ? (
+                '${formatMoney(ledger.credit)} paid ahead',
+                AppTheme.successColor,
+                'Counts towards future rent.'
+              )
+            : (
+                'All paid up',
+                AppTheme.successColor,
+                'Nothing to pay right now.'
               );
-            }
-          }
 
-          return const SizedBox.shrink();
-        },
-      ),
-    );
-  }
-
-  List<Widget> _buildMonthlyBreakdown(
-    TenantModel tenant,
-    List<PaymentModel> allPayments,
-  ) {
-    final now = DateTime.now();
-    final joiningDate = tenant.joiningDate;
-    final startMonth = DateTime(joiningDate.year, joiningDate.month);
-    final currentMonth = DateTime(now.year, now.month);
-
-    List<Widget> monthCards = [];
-    DateTime month = currentMonth;
-
-    // Build list from current month backwards to joining month
-    while (month.isAfter(startMonth) || month.isAtSameMomentAs(startMonth)) {
-      final monthKey =
-          '${month.year}-${month.month.toString().padLeft(2, '0')}';
-      final monthName = DateFormat('MMMM yyyy').format(month);
-
-      // Calculate expected rent for this month
-      final expectedRent = BillingSnapshot.rentForMonth(tenant, month);
-
-      // Calculate total paid for this month
-      final monthPayments =
-          allPayments.where((p) => p.paymentMonth == monthKey).toList();
-      // Discounts given with payments settle rent like money does.
-      final totalPaid = monthPayments.fold<double>(
-        0,
-        (sum, p) => sum + p.settled,
-      );
-
-      // Calculate balance for this month
-      final monthBalance = expectedRent - totalPaid;
-
-      // Determine status color
-      Color statusColor;
-      String statusText;
-      if (monthBalance <= 0) {
-        statusColor = AppTheme.successColor;
-        statusText = totalPaid > expectedRent ? 'Overpaid' : 'Paid';
-      } else if (totalPaid > 0) {
-        statusColor = AppTheme.warningColor;
-        statusText = 'Partial';
-      } else {
-        statusColor = AppTheme.errorColor;
-        statusText = 'Unpaid';
-      }
-
-      monthCards.add(
-        Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(16),
-          decoration: AppTheme.cardDecoration,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    monthName,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.textColor,
-                    ),
-                  ),
-                  IconButton(
-                      tooltip: 'WhatsApp, invoice & receipts',
-                      icon: const Icon(CupertinoIcons.square_arrow_up),
-                      onPressed: () =>
-                          openTenantSharing(context, tenant, month: monthKey)),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      statusText,
-                      style: TextStyle(
-                        color: statusColor,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Expected:',
-                    style: TextStyle(
-                      color: AppTheme.secondaryTextColor,
-                      fontSize: 14,
-                    ),
-                  ),
-                  Text(
-                    'د.إ${expectedRent.toStringAsFixed(0)}',
-                    style: const TextStyle(
-                      color: AppTheme.textColor,
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Paid:',
-                    style: TextStyle(
-                      color: AppTheme.secondaryTextColor,
-                      fontSize: 14,
-                    ),
-                  ),
-                  Text(
-                    'د.إ${totalPaid.toStringAsFixed(0)}',
-                    style: TextStyle(
-                      color: totalPaid > 0
-                          ? AppTheme.successColor
-                          : AppTheme.secondaryTextColor,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-              if (monthBalance != 0) ...[
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      monthBalance > 0 ? 'Balance:' : 'Excess:',
-                      style: const TextStyle(
-                        color: AppTheme.secondaryTextColor,
-                        fontSize: 14,
-                      ),
-                    ),
-                    Text(
-                      'د.إ${monthBalance.abs().toStringAsFixed(0)}',
-                      style: TextStyle(
-                        color: monthBalance > 0
-                            ? AppTheme.errorColor
-                            : AppTheme.successColor,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
-      );
-
-      // Move to previous month
-      month = DateTime(month.year, month.month - 1);
-    }
-
-    return monthCards;
-  }
-
-  Widget _buildBalanceRow(
-    String label,
-    String value,
-    Color valueColor, {
-    bool isBold = false,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
-              color: AppTheme.secondaryTextColor,
+    return _Card(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(headline,
+              key: const ValueKey('rent-headline'),
+              style: TextStyle(
+                  fontSize: 26, fontWeight: FontWeight.w700, color: color)),
+          const SizedBox(height: 2),
+          Text(note,
+              style: const TextStyle(
+                  fontSize: 13, color: AppTheme.secondaryTextColor)),
+          const SizedBox(height: 14),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.icon(
+              onPressed: () => showRecordPaymentSheet(context, ledger),
+              icon: const Icon(CupertinoIcons.plus, size: 18),
+              label: const Text('Record payment'),
             ),
-          ),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: isBold ? FontWeight.bold : FontWeight.w600,
-              color: valueColor,
-            ),
-          ),
-        ],
+            if (owed > 0)
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xff128c7e)),
+                onPressed: () => openTenantWhatsApp(context, ledger.tenant,
+                    month: ledger.openMonths.first.month),
+                icon: const Icon(CupertinoIcons.chat_bubble, size: 18),
+                label: const Text('Remind'),
+              ),
+          ]),
+        ]),
       ),
-    );
+      const Divider(height: 1, color: _line),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Wrap(spacing: 20, runSpacing: 8, children: [
+          _Figure('Rent so far', formatMoney(ledger.rentCharged)),
+          _Figure('Paid', formatMoney(ledger.paid)),
+          if (ledger.discounts > 0)
+            _Figure('Discounts', formatMoney(ledger.discounts)),
+          _Figure(
+              ledger.tenant.active || ledger.refunded == 0
+                  ? 'Deposit held'
+                  : 'Deposit returned',
+              formatMoney(ledger.tenant.active || ledger.refunded == 0
+                  ? ledger.depositHeld
+                  : ledger.refunded)),
+        ]),
+      ),
+    ]);
   }
+}
 
-  List<Widget> _buildActivityHistory(
-      List<PaymentModel> payments, List<ExpenseModel> expenses) {
-    // Combine and sort by date descending
-    final List<dynamic> combined = [...payments, ...expenses];
-    combined.sort((a, b) {
-      final dateA = (a is PaymentModel) ? a.paidDate : (a as ExpenseModel).date;
-      final dateB = (b is PaymentModel) ? b.paidDate : (b as ExpenseModel).date;
-      return dateB.compareTo(dateA);
-    });
+class _Figure extends StatelessWidget {
+  final String label, value;
+  const _Figure(this.label, this.value);
 
-    return combined.map((item) {
-      if (item is PaymentModel) return _buildPaymentItem(item);
-      return _buildExpenseItem(item as ExpenseModel);
-    }).toList();
-  }
-
-  Widget _buildPaymentItem(PaymentModel payment) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: AppTheme.cardDecoration,
-      child: ListTile(
-        onTap: () {
-          final state = context.read<ManagementBloc>().state;
-          if (state is ManagementLoaded) {
-            final tenant = state.tenants
-                .where((tenant) => tenant.tenantId == payment.tenantId)
-                .firstOrNull;
-            if (tenant != null) {
-              openTenantSharing(context, tenant, payment: payment);
-            }
-          }
-        },
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 20,
-          vertical: 8,
-        ),
-        leading: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: AppTheme.successColor.withValues(alpha: 0.1),
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            CupertinoIcons.checkmark,
-            color: AppTheme.successColor,
-            size: 20,
-          ),
-        ),
-        title: Text(
-          'د.إ${payment.amount.toStringAsFixed(0)}',
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        subtitle: Text(
-          'Rent Payment (${payment.paymentMonth})',
-          style: const TextStyle(
-            color: AppTheme.secondaryTextColor,
-          ),
-        ),
-        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text(
-            DateFormat('dd MMM yyyy').format(payment.paidDate),
+  @override
+  Widget build(BuildContext context) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label,
             style: const TextStyle(
-              fontSize: 12,
-              color: AppTheme.secondaryTextColor,
-            ),
+                fontSize: 12, color: AppTheme.secondaryTextColor)),
+        Text(value,
+            style: const TextStyle(
+                fontWeight: FontWeight.w600, color: AppTheme.textColor)),
+      ]);
+}
+
+class _SectionTitle extends StatelessWidget {
+  final String title;
+  final String? trailing;
+  const _SectionTitle(this.title, {this.trailing});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+            '${title.toUpperCase()}${trailing == null ? '' : ' · $trailing'}',
+            style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.1,
+                color: AppTheme.secondaryTextColor)),
+      );
+}
+
+/// White rounded card with thin dividers between rows.
+class _Card extends StatelessWidget {
+  final List<Widget> children;
+  const _Card({required this.children});
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: _line),
+        ),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const Divider(height: 1, indent: 16, color: _line),
+            children[i],
+          ],
+        ]),
+      );
+}
+
+class _MonthRow extends StatelessWidget {
+  final BillingSnapshot month;
+  final DateTime now;
+  final VoidCallback onRecord;
+  const _MonthRow(
+      {required this.month, required this.now, required this.onRecord});
+
+  @override
+  Widget build(BuildContext context) {
+    final (status, color) = _monthStatus(month, now);
+    final open = month.due > 0.005;
+    return InkWell(
+      onTap: () => openTenantSharing(context, month.tenant, month: month.month),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+        child: Row(children: [
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_monthName.format(month.period),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w600, color: AppTheme.textColor)),
+              const SizedBox(height: 2),
+              Text(
+                  'Paid ${formatMoney(month.paid)} of ${formatMoney(month.rent)}'
+                  '${month.discount > 0 ? ' · ${formatMoney(month.discount)} off' : ''}',
+                  style: const TextStyle(
+                      fontSize: 13, color: AppTheme.secondaryTextColor)),
+            ]),
           ),
-          IconButton(
-              tooltip: 'Payment receipt',
-              icon: const Icon(CupertinoIcons.doc_text),
-              onPressed: () {
-                final state = context.read<ManagementBloc>().state;
-                if (state is ManagementLoaded) {
-                  final tenant = state.tenants
-                      .where((tenant) => tenant.tenantId == payment.tenantId)
-                      .firstOrNull;
-                  if (tenant != null) {
-                    openTenantSharing(context, tenant, payment: payment);
-                  }
-                }
-              })
+          const SizedBox(width: 8),
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text(status,
+                style: TextStyle(
+                    fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+            if (open)
+              TextButton(
+                style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8)),
+                onPressed: onRecord,
+                child: Text('Record ${formatMoney(month.due)}'),
+              ),
+          ]),
         ]),
       ),
     );
   }
+}
 
-  Widget _buildExpenseItem(ExpenseModel expense) {
-    final isRefund = expense.expenseType == ExpenseType.refund;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: AppTheme.cardDecoration,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 20,
-          vertical: 8,
-        ),
-        leading: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: (isRefund ? AppTheme.warningColor : AppTheme.errorColor)
-                .withValues(alpha: 0.1),
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            isRefund
-                ? CupertinoIcons.arrow_uturn_left
-                : CupertinoIcons.money_dollar_circle,
-            color: isRefund ? AppTheme.warningColor : AppTheme.errorColor,
-            size: 20,
-          ),
-        ),
-        title: Text(
-          'د.إ${expense.amount.toStringAsFixed(0)}',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: isRefund ? AppTheme.warningColor : AppTheme.errorColor,
-          ),
-        ),
-        subtitle: Text(
-          isRefund
-              ? 'Money Returned (Refund)'
-              : expense.description ?? 'Expense',
-          style: const TextStyle(
-            color: AppTheme.secondaryTextColor,
-          ),
-        ),
-        trailing: Text(
-          DateFormat('dd MMM yyyy').format(expense.date),
-          style: const TextStyle(
-            fontSize: 12,
-            color: AppTheme.secondaryTextColor,
-          ),
-        ),
+class _PaymentRow extends StatelessWidget {
+  final PaymentModel payment;
+  final TenantModel tenant;
+  const _PaymentRow({required this.payment, required this.tenant});
+
+  @override
+  Widget build(BuildContext context) {
+    final forMonth = DateTime.tryParse('${payment.paymentMonth}-01');
+    return ListTile(
+      onTap: () => openTenantSharing(context, tenant, payment: payment),
+      leading: const CircleAvatar(
+        radius: 16,
+        backgroundColor: Color(0x1A34C759),
+        child: Icon(CupertinoIcons.checkmark,
+            size: 16, color: AppTheme.successColor),
       ),
+      title: Text(formatMoney(payment.amount),
+          style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text([
+        'For ${forMonth == null ? payment.paymentMonth : DateFormat('MMMM').format(forMonth)}',
+        if (payment.discount > 0) '${formatMoney(payment.discount)} discount',
+      ].join(' · ')),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        Text(_day.format(payment.paidDate),
+            style: const TextStyle(
+                fontSize: 12, color: AppTheme.secondaryTextColor)),
+        const SizedBox(width: 4),
+        const Icon(CupertinoIcons.doc_text,
+            size: 18, color: AppTheme.secondaryTextColor),
+      ]),
     );
   }
+}
 
-  void _showAddPaymentDialog(BuildContext context) {
-    final managementBloc = context.read<ManagementBloc>();
-    final amountController = TextEditingController();
-    final discountController = TextEditingController();
-    DateTime selectedDate = DateTime.now();
-    String selectedMonth =
-        '${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}';
-    bool isSubmitting = false;
+class _RefundRow extends StatelessWidget {
+  final ExpenseModel refund;
+  const _RefundRow({required this.refund});
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => Container(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(context).viewInsets.bottom,
-          ),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade300,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Add Payment',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.textColor,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Record a new payment for this tenant',
-                      style: TextStyle(color: AppTheme.secondaryTextColor),
-                    ),
-                    const SizedBox(height: 24),
-                    TextField(
-                      controller: amountController,
-                      decoration: const InputDecoration(
-                        labelText: 'Payment Amount',
-                        prefixIcon: Icon(CupertinoIcons.money_dollar_circle),
-                      ),
-                      keyboardType: TextInputType.number,
-                      enabled: !isSubmitting,
-                    ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: discountController,
-                      decoration: const InputDecoration(
-                        labelText: 'Discount (optional)',
-                        helperText: 'Rent waived for this month, not received',
-                        prefixIcon: Icon(CupertinoIcons.tag),
-                      ),
-                      keyboardType: TextInputType.number,
-                      enabled: !isSubmitting,
-                    ),
-                    const SizedBox(height: 16),
-                    InkWell(
-                      onTap: isSubmitting
-                          ? null
-                          : () async {
-                              final date = await showDatePicker(
-                                context: context,
-                                initialDate: selectedDate,
-                                firstDate: DateTime(2020),
-                                lastDate: DateTime.now(),
-                                builder: (context, child) {
-                                  return Theme(
-                                    data: Theme.of(context).copyWith(
-                                      colorScheme: const ColorScheme.light(
-                                        primary: AppTheme.primaryColor,
-                                        onPrimary: Colors.white,
-                                        onSurface: AppTheme.textColor,
-                                      ),
-                                    ),
-                                    child: child!,
-                                  );
-                                },
-                              );
-                              if (date != null) {
-                                setState(() {
-                                  selectedDate = date;
-                                  selectedMonth =
-                                      '${date.year}-${date.month.toString().padLeft(2, '0')}';
-                                });
-                              }
-                            },
-                      child: Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primaryColor.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              CupertinoIcons.calendar,
-                              color: AppTheme.primaryColor,
-                            ),
-                            const SizedBox(width: 12),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Payment Date',
-                                  style: TextStyle(
-                                    color: AppTheme.secondaryTextColor,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                Text(
-                                  DateFormat('dd MMM yyyy')
-                                      .format(selectedDate),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: AppTheme.textColor,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-                    ElevatedButton(
-                      onPressed: isSubmitting
-                          ? null
-                          : () async {
-                              final amount =
-                                  parseMoney(amountController.text) ?? 0;
-                              final discount =
-                                  parseMoney(discountController.text) ?? 0;
-                              if (amount <= 0 && discount <= 0) return;
-
-                              setState(() {
-                                isSubmitting = true;
-                              });
-
-                              final payment = PaymentModel(
-                                tenantId: widget.tenantId,
-                                amount: amount,
-                                discount: discount,
-                                paymentMonth: selectedMonth,
-                                paidDate: selectedDate,
-                              );
-
-                              managementBloc.add(AddPayment(payment));
-
-                              await Future.delayed(
-                                  const Duration(milliseconds: 500));
-
-                              if (context.mounted) {
-                                Navigator.pop(context);
-                                managementBloc.add(
-                                  LoadTenantBalance(widget.tenantId),
-                                );
-                              }
-                            },
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: isSubmitting
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                color: Colors.white,
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : const Text('Confirm Payment'),
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton(
-                      onPressed:
-                          isSubmitting ? null : () => Navigator.pop(context),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: const Text('Cancel'),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-                ),
-              ),
-            ],
-          ),
+  @override
+  Widget build(BuildContext context) => ListTile(
+        leading: const CircleAvatar(
+          radius: 16,
+          backgroundColor: Color(0x1AFF9500),
+          child: Icon(CupertinoIcons.arrow_uturn_left,
+              size: 16, color: AppTheme.warningColor),
         ),
-      ),
+        title: Text(formatMoney(refund.amount),
+            style: const TextStyle(
+                fontWeight: FontWeight.w600, color: AppTheme.warningColor)),
+        subtitle: const Text('Returned to tenant'),
+        trailing: Text(_day.format(refund.date),
+            style: const TextStyle(
+                fontSize: 12, color: AppTheme.secondaryTextColor)),
+      );
+}
+
+/// Record a payment against a chosen month. Without [month] it picks the
+/// oldest month with rent to pay (or this month).
+void showRecordPaymentSheet(BuildContext context, TenantLedger ledger,
+    {String? month}) {
+  final bloc = context.read<ManagementBloc>();
+  showFormSheet<void>(
+      context,
+      (_) => BlocProvider.value(
+          value: bloc,
+          child: RecordPaymentForm(ledger: ledger, initialMonth: month)));
+}
+
+/// The record-payment form. Public for tests.
+class RecordPaymentForm extends StatefulWidget {
+  final TenantLedger ledger;
+  final String? initialMonth;
+  const RecordPaymentForm({super.key, required this.ledger, this.initialMonth});
+
+  @override
+  State<RecordPaymentForm> createState() => _RecordPaymentFormState();
+}
+
+class _RecordPaymentFormState extends State<RecordPaymentForm> {
+  TenantLedger get _ledger => widget.ledger;
+
+  /// Months to choose from: those with rent to pay, then this month and
+  /// next (for advance payments), without repeats.
+  late final List<BillingSnapshot> _choices = () {
+    final now = _ledger.now;
+    String key(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}';
+    final keys = <String>{
+      ..._ledger.openMonths.map((m) => m.month),
+      if (_ledger.tenant.active) key(now),
+      if (_ledger.tenant.active) key(DateTime(now.year, now.month + 1)),
+      if (widget.initialMonth != null) widget.initialMonth!,
+    };
+    return [
+      for (final k in keys)
+        BillingSnapshot(
+            tenant: _ledger.tenant,
+            month: k,
+            buildingName: '',
+            roomName: '',
+            payments: _ledger.payments),
+    ]..sort((a, b) => a.month.compareTo(b.month));
+  }();
+
+  late String _month = widget.initialMonth ??
+      (_ledger.openMonths.isNotEmpty
+          ? _ledger.openMonths.first.month
+          : _choices.first.month);
+  late final _amount = TextEditingController(text: _suggested(_month));
+  final _discount = TextEditingController();
+  DateTime _date = DateUtils.dateOnly(DateTime.now());
+  bool _edited = false;
+  String? _error;
+
+  BillingSnapshot get _selected =>
+      _choices.firstWhere((m) => m.month == _month);
+
+  String _suggested(String month) {
+    // Rounded to fils: a prorated 499.9999 becomes 500.
+    final due =
+        (_choices.firstWhere((m) => m.month == month).due * 100).round() / 100;
+    if (due <= 0) return '';
+    return due == due.roundToDouble()
+        ? due.toStringAsFixed(0)
+        : due.toStringAsFixed(2);
+  }
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _discount.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final amount = _amount.text.trim().isEmpty ? 0.0 : parseMoney(_amount.text);
+    final discount =
+        _discount.text.trim().isEmpty ? 0.0 : parseMoney(_discount.text);
+    if (amount == null || discount == null) {
+      setState(() => _error = 'Enter valid amounts.');
+      return;
+    }
+    if (amount <= 0 && discount <= 0) {
+      setState(() => _error = 'Enter the amount received.');
+      return;
+    }
+    context.read<ManagementBloc>().add(AddPayment(PaymentModel(
+          tenantId: _ledger.tenant.tenantId!,
+          amount: amount,
+          discount: discount,
+          paymentMonth: _month,
+          paidDate: _date,
+        )));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    Navigator.pop(context);
+    messenger?.showSnackBar(SnackBar(
+        content: Text('${formatMoney(amount)} recorded for '
+            '${DateFormat('MMMM').format(_selected.period)}.')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final month = _selected;
+    final amount = parseMoney(_amount.text) ?? 0;
+    final discount = parseMoney(_discount.text) ?? 0;
+    final left = month.due - amount - discount;
+    final name = DateFormat('MMMM').format(month.period);
+    return FormSheet(
+      title: 'Record payment',
+      subtitle: _ledger.tenant.tenantName,
+      summary: amount + discount <= 0
+          ? null
+          : left > 0.005
+              ? '$name: ${formatMoney(left)} still to pay after this'
+              : left < -0.005
+                  ? '$name paid in full, ${formatMoney(-left)} extra'
+                  : '$name paid in full',
+      error: _error,
+      actionLabel: 'Record payment',
+      onAction: _save,
+      children: [
+        FormSection(title: 'For month', children: [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final choice in _choices)
+              ChoiceChip(
+                key: ValueKey('month-${choice.month}'),
+                label: Text(choice.due > 0.005
+                    ? '${DateFormat('MMM yyyy').format(choice.period)} · '
+                        '${formatMoney(choice.due)}'
+                    : '${DateFormat('MMM yyyy').format(choice.period)} · paid'),
+                selected: choice.month == _month,
+                onSelected: (_) => setState(() {
+                  _month = choice.month;
+                  if (!_edited) _amount.text = _suggested(_month);
+                  _error = null;
+                }),
+              ),
+          ]),
+        ]),
+        FormSection(title: 'Amount', children: [
+          MoneyField(
+              controller: _amount,
+              label: 'Amount received',
+              helper: month.due > 0
+                  ? '$name rent left: ${formatMoney(month.due)}'
+                  : null,
+              onChanged: (_) => setState(() {
+                    _edited = true;
+                    _error = null;
+                  })),
+          MoneyField(
+              controller: _discount,
+              label: 'Discount (optional)',
+              helper: 'Rent waived for this month, not received',
+              onChanged: (_) => setState(() => _error = null)),
+        ]),
+        FormSection(title: 'When', children: [
+          QuickDateField(
+            label: 'Received on',
+            value: _date,
+            shortcuts: const {0: 'Today', -1: 'Yesterday'},
+            firstDate: DateTime(2020),
+            lastDate: DateTime.now(),
+            onChanged: (date) => setState(() => _date = date),
+          ),
+        ]),
+      ],
     );
   }
 }

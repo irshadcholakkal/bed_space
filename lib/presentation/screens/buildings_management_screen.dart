@@ -105,11 +105,12 @@ class BuildingsManagementScreen extends StatelessWidget {
                         color: AppTheme.secondaryTextColor, fontSize: 13),
                   ),
                 ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
+                Material(
+                  color: Colors.white,
+                  clipBehavior: Clip.antiAlias,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: _line),
+                    side: const BorderSide(color: _line),
                   ),
                   child: Column(children: [
                     for (var i = 0; i < state.buildings.length; i++) ...[

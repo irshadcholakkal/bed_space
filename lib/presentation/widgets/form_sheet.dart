@@ -382,10 +382,19 @@ double? parseMoney(String text) {
   return value == null || !value.isFinite || value < 0 ? null : value;
 }
 
-/// "AED 1,250" without decimals when whole.
-String formatMoney(double value) => value == value.roundToDouble()
-    ? 'AED ${value.toStringAsFixed(0).replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}'
-    : 'AED ${value.toStringAsFixed(2)}';
+/// "AED 1,250" without decimals when whole. Rounded to fils first, so a
+/// prorated 499.9999 (1000 / 30 * 15) shows as "AED 500".
+String formatMoney(double value) {
+  final fils = (value * 100).round();
+  final whole = (fils.abs() ~/ 100)
+      .toString()
+      .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+  final sign = fils < 0 ? '-' : '';
+  final cents = fils.abs() % 100;
+  return cents == 0
+      ? 'AED $sign$whole'
+      : 'AED $sign$whole.${cents.toString().padLeft(2, '0')}';
+}
 
 /// Helper text for a monthly discount field: what the tenant pays after it.
 String discountHelper(double? rent, String discountText) {
