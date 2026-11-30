@@ -21,6 +21,7 @@ import 'presentation/screens/login_screen.dart';
 import 'presentation/screens/home_screen.dart';
 import 'data/services/database_platform.dart';
 import 'data/services/google_sheets_service.dart';
+import 'data/services/google_auth_service.dart';
 import 'data/repositories/management_repository.dart';
 import 'data/repositories/sync_worker.dart';
 import 'data/services/saas_service.dart';
@@ -193,7 +194,8 @@ class AuthWrapper extends StatelessWidget {
                   child: Column(children: [
                 SyncStatusBar(
                     status: repository.syncStatus,
-                    onRetry: repository.syncWithSheets),
+                    onRetry: repository.syncWithSheets,
+                    onReconnect: () => GoogleAuthService().signIn()),
                 Expanded(child: child ?? const HomeScreen()),
               ])),
             );

@@ -15,6 +15,7 @@ const _permissions =
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  stuckRenewalTests();
   setUp(() {
     GoogleAuthService.forgetAccessToken();
     GoogleAuthService.needsReconnect = false;
@@ -149,5 +150,54 @@ void main() {
     expect(retrying.title, 'Reconnecting to Google');
     expect(
         describeError(GoogleConnectionError('x')).kind, ErrorKind.googleAccess);
+  });
+}
+
+void stuckRenewalTests() {
+  group('renewal that keeps failing', () {
+    tearDown(() {
+      GoogleAuthService.renewalFailingSince = null;
+      GoogleAuthService.now = DateTime.now;
+    });
+
+    test('is a blip at first, then asks to reconnect', () async {
+      var clock = DateTime(2026, 11, 30, 10);
+      GoogleAuthService.now = () => clock;
+      final auth = GoogleAuthService();
+      Future<String?> fail() => auth.renewWithServer(
+          owner: 'owner',
+          email: 'owner@example.com',
+          handover: null,
+          currentUser: () => 'owner',
+          invoke: (_) async => throw const FunctionException(status: 502));
+      expect(await fail(), isNull);
+      expect(GoogleAuthService.renewalStuck, isFalse);
+      clock = clock.add(const Duration(minutes: 2));
+      await fail();
+      expect(GoogleAuthService.renewalStuck, isFalse);
+      clock = clock.add(const Duration(minutes: 2));
+      await fail();
+      expect(GoogleAuthService.renewalStuck, isTrue);
+    });
+
+    test('a successful renewal clears it', () async {
+      GoogleAuthService.renewalFailingSince = DateTime(2000);
+      final auth = GoogleAuthService(
+          httpClient: MockClient((_) async => http.Response(
+              jsonEncode({
+                'email': 'owner@example.com',
+                'scope': _permissions,
+                'expires_in': '3600'
+              }),
+              200)));
+      await auth.renewWithServer(
+          owner: 'owner',
+          email: 'owner@example.com',
+          handover: null,
+          currentUser: () => 'owner',
+          invoke: (_) async => {'access_token': 'fresh', 'stored': true});
+      expect(GoogleAuthService.renewalFailingSince, isNull);
+      expect(GoogleAuthService.renewalStuck, isFalse);
+    });
   });
 }

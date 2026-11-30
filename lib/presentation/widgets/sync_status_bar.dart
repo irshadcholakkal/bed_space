@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../data/repositories/management_repository.dart';
+import '../../data/services/google_sheets_service.dart';
 import '../blocs/management/management_bloc.dart';
 import '../theme/app_theme.dart';
 import 'error_info.dart';
@@ -16,12 +17,25 @@ String _changes(int n) => n == 1 ? '1 change' : '$n changes';
 class SyncStatusBar extends StatelessWidget {
   final ValueListenable<SyncStatus> status;
   final VoidCallback onRetry;
-  const SyncStatusBar({super.key, required this.status, required this.onRetry});
+
+  /// Signs in to Google again when access cannot be renewed automatically.
+  final VoidCallback? onReconnect;
+  const SyncStatusBar(
+      {super.key,
+      required this.status,
+      required this.onRetry,
+      this.onReconnect});
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<SyncStatus>(
         valueListenable: status,
         builder: (context, status, _) {
+          // Retrying cannot fix Google access that needs a fresh sign-in.
+          final error = status.error;
+          final reconnect = onReconnect != null &&
+              status.phase == SyncPhase.failed &&
+              error is GoogleConnectionError &&
+              error.needsReconnect;
           final (icon, text, tone, action) = switch (status) {
             SyncStatus(phase: SyncPhase.failed, :final error?) => (
                 describeError(error).icon,
@@ -76,6 +90,7 @@ class SyncStatusBar extends StatelessWidget {
                                   style: TextStyle(fontSize: 12, color: tone))),
                           if (action)
                             TextButton(
+                                key: const ValueKey('sync-action'),
                                 style: TextButton.styleFrom(
                                     foregroundColor: tone,
                                     visualDensity: VisualDensity.compact,
@@ -83,8 +98,8 @@ class SyncStatusBar extends StatelessWidget {
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
                                         decoration: TextDecoration.none)),
-                                onPressed: onRetry,
-                                child: const Text('Retry')),
+                                onPressed: reconnect ? onReconnect : onRetry,
+                                child: Text(reconnect ? 'Reconnect' : 'Retry')),
                         ]),
                       ),
                     ),

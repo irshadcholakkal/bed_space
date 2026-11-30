@@ -6,9 +6,21 @@ const text = new TextEncoder();
 const encode = (bytes) => btoa(String.fromCharCode(...bytes));
 const decode = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 
+/// GOOGLE_TOKEN_KEY is missing or not 32 bytes of base64 (a server setup
+/// problem, not something the owner can fix by reconnecting).
+export class VaultKeyError extends Error {}
+
 export async function vaultKey(base64) {
-  const bytes = decode(base64 || '');
-  if (bytes.length !== 32) throw new Error('Invalid Google token key');
+  let bytes;
+  try {
+    bytes = decode(String(base64 || '').trim());
+  } catch {
+    bytes = new Uint8Array();
+  }
+  if (bytes.length !== 32) {
+    throw new VaultKeyError(
+      `GOOGLE_TOKEN_KEY must be 32 bytes in base64 (44 characters); this one decodes to ${bytes.length} bytes.`);
+  }
   return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 

@@ -201,6 +201,14 @@ class GoogleSheetsService {
     if (token == null || token.isEmpty) {
       if (SaasService.configured &&
           tokenProvider == null &&
+          GoogleAuthService.renewalStuck &&
+          !GoogleAuthService.needsReconnect) {
+        throw GoogleConnectionError(
+            'Google access could not be renewed automatically. Your changes '
+            'are saved on this device. Reconnect Google to resume syncing.');
+      }
+      if (SaasService.configured &&
+          tokenProvider == null &&
           !GoogleAuthService.needsReconnect) {
         throw GoogleConnectionError(
             'Could not reach Google right now. Your changes are saved and will sync automatically.',

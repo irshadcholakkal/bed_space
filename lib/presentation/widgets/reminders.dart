@@ -57,7 +57,9 @@ class _RemindersBuilderState extends State<RemindersBuilder> {
                 bookings: data?.bookings ?? const [],
                 access: _access,
                 googleReconnect:
-                    SaasService.configured && GoogleAuthService.needsReconnect,
+                    SaasService.configured &&
+                    (GoogleAuthService.needsReconnect ||
+                        GoogleAuthService.renewalStuck),
                 daysBefore: days,
               );
               return widget.builder(context, reminders, seen);

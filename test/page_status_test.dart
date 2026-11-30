@@ -91,6 +91,33 @@ void main() {
     expect(find.byType(SkeletonBox), findsWidgets);
   });
 
+  testWidgets('Google access that needs a sign-in offers Reconnect',
+      (tester) async {
+    final status = ValueNotifier(SyncStatus(
+        phase: SyncPhase.failed,
+        pending: 1,
+        error: GoogleConnectionError('stuck')));
+    addTearDown(status.dispose);
+    var reconnects = 0, retries = 0;
+    await tester.pumpWidget(app(Column(children: [
+      SyncStatusBar(
+          status: status,
+          onRetry: () => retries++,
+          onReconnect: () => reconnects++),
+    ])));
+    expect(find.text('Reconnect'), findsOneWidget);
+    await tester.tap(find.text('Reconnect'));
+    expect([reconnects, retries], [1, 0]);
+
+    // A passing problem keeps Retry.
+    status.value = SyncStatus(
+        phase: SyncPhase.failed,
+        pending: 1,
+        error: GoogleConnectionError('blip', needsReconnect: false));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
   testWidgets('sync bar says what background sync is doing', (tester) async {
     final status = ValueNotifier(const SyncStatus());
     addTearDown(status.dispose);

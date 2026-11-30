@@ -178,6 +178,20 @@ class GoogleAuthService {
   /// they sign out.
   static bool needsReconnect = false;
 
+  /// When server renewal started failing (and has not succeeded since).
+  /// A renewal failing for minutes is not a blip, so the app asks to
+  /// reconnect instead of retrying quietly forever.
+  static DateTime? renewalFailingSince;
+  static const renewalGiveUpAfter = Duration(minutes: 3);
+  @visibleForTesting
+  static DateTime Function() now = DateTime.now;
+
+  /// True when renewal has failed for longer than [renewalGiveUpAfter].
+  static bool get renewalStuck {
+    final since = renewalFailingSince;
+    return since != null && now().difference(since) >= renewalGiveUpAfter;
+  }
+
   bool _stillValid(String token, String? email) {
     final cached = email == null ? null : _validated[email];
     return cached != null &&
@@ -246,8 +260,10 @@ class GoogleAuthService {
       }
       await GoogleTokenStore.save(owner, token);
       needsReconnect = false;
+      renewalFailingSince = null;
       return token;
     } on FunctionException catch (error) {
+      renewalFailingSince ??= now();
       final details = error.details;
       // 400: nothing saved to renew with. 410: Google refused the saved token.
       needsReconnect = error.status == 410 ||
@@ -270,10 +286,12 @@ class GoogleAuthService {
       };
       return null;
     } on TimeoutException {
+      renewalFailingSince ??= now();
       connectionError =
           'Google renewal timed out. Retry or reconnect Google. Reference: GOOGLE_TIMEOUT';
       return null;
     } catch (_) {
+      renewalFailingSince ??= now();
       connectionError ??=
           'Google access could not be renewed. Reconnect Google Sheets & Drive. Reference: GOOGLE_RENEW_FAILED';
       // Keep the app's account session. Only Google may need reconnecting.
@@ -355,6 +373,7 @@ class GoogleAuthService {
       await SaasService.client.auth.signOut();
       _validated.clear();
       needsReconnect = false;
+      renewalFailingSince = null;
       if (userId != null) await GoogleTokenStore.clear(userId);
       return;
     }

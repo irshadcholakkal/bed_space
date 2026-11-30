@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  open, renewGoogleAccess, seal, savedRefreshToken, VaultEmpty, vaultKey,
+  open, renewGoogleAccess, seal, savedRefreshToken, VaultEmpty, vaultKey, VaultKeyError,
 } from '../supabase/functions/_shared/google-vault.mjs';
 
 const owner = '00000000-0000-0000-0000-000000000001';
@@ -36,7 +36,11 @@ test('sealed tokens open only for their owner', async () => {
   assert.ok(!sealed.includes('refresh'));
   assert.equal(await open(sealed, owner, key), 'refresh');
   await assert.rejects(open(sealed, 'someone-else', key));
-  await assert.rejects(vaultKey(btoa('short')));
+  await assert.rejects(vaultKey(btoa('short')), VaultKeyError);
+  // A hex key (the wrong format) is rejected with a clear reason.
+  await assert.rejects(vaultKey('ab'.repeat(32)), /decodes to 48 bytes/);
+  // A key with a trailing newline from copy and paste still works.
+  await vaultKey(btoa(String.fromCharCode(...new Uint8Array(32))) + '\n');
 });
 
 test('a token handed over after consent is saved and never returned', async () => {

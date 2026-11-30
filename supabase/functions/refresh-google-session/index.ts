@@ -1,5 +1,5 @@
 ﻿import { required } from '../_shared/backend.ts';
-import { renewGoogleAccess, VaultEmpty } from '../_shared/google-vault.mjs';
+import { renewGoogleAccess, VaultEmpty, VaultKeyError } from '../_shared/google-vault.mjs';
 import { googleVault } from '../_shared/google-vault-store.ts';
 import { GoogleRevoked } from '../_shared/google-session.mjs';
 
@@ -33,6 +33,11 @@ Deno.serve(async (request: Request) => {
     return reply(await renewGoogleAccess({ owner: user.id, email: user.email, refreshToken: supplied,
       key: await googleVault.key(), load: googleVault.load, save: googleVault.save, clientId, clientSecret }));
   } catch (error) {
+    // The reason goes to the function logs (never tokens or secrets).
+    console.error('refresh-google-session failed:', (error as Error)?.message ?? error);
+    if (error instanceof VaultKeyError) {
+      return reply({ error: 'Automatic Google renewal is not configured correctly on the server.', code: 'config' }, 503);
+    }
     if (error instanceof VaultEmpty) return reply({ error: error.message, code: 'google_reconnect' }, 400);
     // Google refused the saved token: only reconnecting helps.
     if (error instanceof GoogleRevoked) return reply({ error: error.message, code: 'google_reconnect' }, 410);
