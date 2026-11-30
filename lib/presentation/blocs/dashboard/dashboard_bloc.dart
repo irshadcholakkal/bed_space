@@ -6,6 +6,7 @@ import '../../../data/models/room_model.dart';
 import '../../../data/models/bed_model.dart';
 import '../../../data/models/payment_model.dart';
 import '../../../data/models/expense_model.dart';
+import '../../../data/models/month_financials.dart';
 import '../../../data/models/tenant_model.dart';
 import '../../../data/repositories/management_repository.dart';
 import 'package:intl/intl.dart';
@@ -74,6 +75,36 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
 
         final profit = rentCollected - totalExpenses;
 
+        final tenants = data['tenants'] as List<TenantModel>? ?? const [];
+        final bookings = data['bookings'] as List<BookingModel>? ?? const [];
+        final today = DateTime(now.year, now.month, now.day);
+        final horizon = today.add(const Duration(days: 14));
+        bool soon(DateTime date) {
+          final day = DateTime(date.year, date.month, date.day);
+          return !day.isBefore(today) && !day.isAfter(horizon);
+        }
+
+        final leavingSoon = tenants
+            .where((t) =>
+                t.active && t.checkoutDate != null && soon(t.checkoutDate!))
+            .toList()
+          ..sort((a, b) => a.checkoutDate!.compareTo(b.checkoutDate!));
+        final arrivingSoon = bookings
+            .where(
+                (b) => b.status == BookingStatus.reserved && soon(b.moveInDate))
+            .toList()
+          ..sort((a, b) => a.moveInDate.compareTo(b.moveInDate));
+        final month = MonthFinancials.build(
+          month: currentMonth,
+          tenants: tenants,
+          payments: payments,
+          rooms: rooms,
+          buildings: buildings,
+          expenses: monthExpenses,
+          bookings: bookings,
+          now: now,
+        );
+
         return DashboardLoaded(
           totalBuildings: buildings.length,
           totalRooms: rooms.where((room) => !room.isFlat).length,
@@ -85,6 +116,10 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
           rentCollected: rentCollected,
           totalExpenses: totalExpenses,
           profit: profit,
+          month: month,
+          activeTenants: tenants.where((t) => t.active).length,
+          leavingSoon: leavingSoon,
+          arrivingSoon: arrivingSoon,
         );
       },
       onError: (e, _) => DashboardError(e.toString()),
