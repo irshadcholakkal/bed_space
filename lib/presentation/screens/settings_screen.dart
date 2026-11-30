@@ -288,6 +288,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onTap: _signOut,
                   ),
                 ]),
+                const BuiltByFooter(),
               ],
             ),
           ),
@@ -335,4 +336,60 @@ Future<bool> openGoogleSheet(String sheetId,
     }
   }
   return attempt(web, LaunchMode.externalApplication);
+}
+
+/// "Built by" credit at the end of Settings, with tappable contact details.
+class BuiltByFooter extends StatelessWidget {
+  /// The Percentage Company mark, shown 18 px high.
+  static const logo = 'assets/tpc_logo.png';
+  static const email = 'hello@thepercentagecompany.com';
+  static const phone = '+971563319030';
+  static const phoneLabel = '+971 56 331 9030';
+
+  const BuiltByFooter({super.key});
+
+  Widget _link(IconData icon, String label, Uri url) => InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => launchUrl(url),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 14, color: AppTheme.secondaryTextColor),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(label,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 13, color: AppTheme.secondaryTextColor)),
+            ),
+          ]),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
+        child: Column(children: [
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Text('Built by',
+                style: TextStyle(
+                    fontSize: 13, color: AppTheme.secondaryTextColor)),
+            const SizedBox(width: 6),
+            Image.asset(logo,
+                key: const ValueKey('built-by-logo'),
+                height: 18,
+                semanticLabel: 'The Percentage Company'),
+          ]),
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.center,
+            children: [
+              _link(CupertinoIcons.mail, email,
+                  Uri(scheme: 'mailto', path: email)),
+              _link(CupertinoIcons.phone, phoneLabel,
+                  Uri(scheme: 'tel', path: phone)),
+            ],
+          ),
+        ]),
+      );
 }

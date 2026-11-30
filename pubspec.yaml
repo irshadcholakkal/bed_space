@@ -62,6 +62,7 @@ flutter:
     - assets/landing/landscape.jpg
     - assets/landing/hills.png
     - assets/logo.png
+    - assets/tpc_logo.png
     - assets/auth/google_g.png
   fonts:
     - family: HedvigLetters

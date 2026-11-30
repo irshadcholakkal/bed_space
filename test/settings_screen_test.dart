@@ -98,4 +98,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(auth.events.single, isA<AuthSignOutRequested>());
   });
+
+  testWidgets('Settings ends with the Built by credit and contact links',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: BuiltByFooter()))));
+    expect(find.text('Built by'), findsOneWidget);
+    expect(find.byKey(const ValueKey('built-by-logo')), findsOneWidget);
+    expect(find.text('hello@thepercentagecompany.com'), findsOneWidget);
+    expect(find.text('+971 56 331 9030'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
