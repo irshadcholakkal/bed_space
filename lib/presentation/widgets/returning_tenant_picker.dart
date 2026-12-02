@@ -8,7 +8,17 @@ final _nonDigits = RegExp(r'\D');
 
 Future<TenantModel?> pickReturningTenant(
     BuildContext context, Iterable<TenantModel> tenants) {
-  final stays = tenants.where((tenant) => !tenant.active).toList()
+  // Customers already back in a bed are not available to check in again.
+  final staying = {
+    for (final tenant in tenants)
+      if (tenant.active) ...[tenant.customerKey, tenant.tenantId],
+  }..remove(null);
+  final stays = tenants
+      .where((tenant) =>
+          !tenant.active &&
+          !staying.contains(tenant.customerKey) &&
+          !staying.contains(tenant.customerId))
+      .toList()
     ..sort((a, b) => (b.checkoutDate ?? b.joiningDate)
         .compareTo(a.checkoutDate ?? a.joiningDate));
   final linkedIds = stays.map((tenant) => tenant.customerId).nonNulls.toSet();

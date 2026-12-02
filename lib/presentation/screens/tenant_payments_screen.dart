@@ -36,6 +36,44 @@ const _partialColor = Color(0xFFE07B00);
       PaymentStatus.paid => (AppTheme.successColor, 'Paid'),
     };
 
+/// Rows a section shows before "Show all" when every section is on screen.
+const _previewCount = 5;
+
+/// Lists longer than this get a search box.
+const _searchThreshold = 8;
+
+/// Which part of the month the list shows. `all` shows every section.
+enum _Filter { all, overdue, partial, upcoming, paid, expenses }
+
+_Filter _filterFor(PaymentStatus status) => switch (status) {
+      PaymentStatus.overdue => _Filter.overdue,
+      PaymentStatus.partial => _Filter.partial,
+      PaymentStatus.upcoming => _Filter.upcoming,
+      PaymentStatus.paid => _Filter.paid,
+    };
+
+/// Most urgent first, so the rows visible before "Show all" matter most.
+List<TenantPaymentStatus> _sorted(
+    PaymentStatus status, List<TenantPaymentStatus> items) {
+  final list = [...items];
+  switch (status) {
+    case PaymentStatus.overdue:
+    case PaymentStatus.upcoming:
+      // Oldest due date first; bigger balance breaks ties.
+      list.sort((a, b) {
+        final byDate = a.dueDate.compareTo(b.dueDate);
+        return byDate != 0 ? byDate : b.balance.compareTo(a.balance);
+      });
+    case PaymentStatus.partial:
+      list.sort((a, b) => b.balance.compareTo(a.balance));
+    case PaymentStatus.paid:
+      // Most recent payment first.
+      list.sort((a, b) =>
+          (b.paidDate ?? DateTime(0)).compareTo(a.paidDate ?? DateTime(0)));
+  }
+  return list;
+}
+
 String _monthKey(DateTime date) =>
     '${date.year}-${date.month.toString().padLeft(2, '0')}';
 
@@ -54,6 +92,33 @@ String _formatMonth(String month) {
 
 class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
   late String _selectedMonth = _monthKey(DateTime.now());
+  _Filter _filter = _Filter.all;
+
+  /// Sections the owner opened past the first [_previewCount] rows.
+  final Set<_Filter> _expanded = {};
+  final TextEditingController _search = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  bool _matchesTenant(TenantPaymentStatus t) {
+    if (_query.isEmpty) return true;
+    final q = _query.toLowerCase();
+    return t.tenant.tenantName.toLowerCase().contains(q) ||
+        (t.roomNumber ?? '').toLowerCase().contains(q) ||
+        (t.buildingName ?? '').toLowerCase().contains(q);
+  }
+
+  bool _matchesExpense(ExpenseModel e) {
+    if (_query.isEmpty) return true;
+    final q = _query.toLowerCase();
+    return e.displayName.toLowerCase().contains(q) ||
+        e.categoryName.toLowerCase().contains(q);
+  }
 
   @override
   void initState() {
@@ -65,7 +130,10 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
   }
 
   void _load(String month) {
-    setState(() => _selectedMonth = month);
+    setState(() {
+      _selectedMonth = month;
+      _expanded.clear();
+    });
     context.read<FinancialBloc>().add(FinancialLoadRequested(month: month));
   }
 
@@ -92,8 +160,37 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                 PaymentStatus.upcoming,
                 PaymentStatus.paid,
               ])
-                (status, summary.withStatus(status)),
+                (status, _sorted(status, summary.withStatus(status))),
             ];
+            final expenses = [...state.monthExpenses]
+              ..sort((a, b) => b.date.compareTo(a.date));
+
+            // Counts on the chips are for the whole month, not the search.
+            final counts = <_Filter, int>{
+              for (final (status, items) in groups)
+                _filterFor(status): items.length,
+              _Filter.expenses: expenses.length,
+            };
+            // A filter whose list became empty (new month) falls back to all.
+            final filter = _filter != _Filter.all && (counts[_filter] ?? 0) == 0
+                ? _Filter.all
+                : _filter;
+            final showSearch =
+                summary.tenants.length + expenses.length > _searchThreshold ||
+                    _query.isNotEmpty;
+
+            final visibleGroups = [
+              for (final (status, items) in groups)
+                if (filter == _Filter.all || filter == _filterFor(status))
+                  (status, items.where(_matchesTenant).toList()),
+            ];
+            final visibleExpenses =
+                filter == _Filter.all || filter == _Filter.expenses
+                    ? expenses.where(_matchesExpense).toList()
+                    : const <ExpenseModel>[];
+            final nothingMatches = _query.isNotEmpty &&
+                visibleGroups.every((g) => g.$2.isEmpty) &&
+                visibleExpenses.isEmpty;
 
             return RefreshIndicator(
               onRefresh: () => refreshWorkspace(context),
@@ -118,6 +215,23 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                       ),
                     ),
                   ),
+                  if (counts.values.where((c) => c > 0).length > 1 ||
+                      showSearch)
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _FilterBarDelegate(
+                        height: showSearch ? 112 : 60,
+                        child: _filterBar(counts, filter, showSearch),
+                      ),
+                    ),
+                  if (nothingMatches)
+                    SliverToBoxAdapter(
+                      child: PageEmpty(
+                        icon: CupertinoIcons.search,
+                        title: 'No matches',
+                        message: 'Nothing this month matches "$_query".',
+                      ),
+                    ),
                   if (summary.tenants.isEmpty && state.monthExpenses.isEmpty)
                     const SliverToBoxAdapter(
                       child: PageEmpty(
@@ -127,10 +241,13 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                             'Rent and expenses for this month will show here.',
                       ),
                     ),
-                  for (final (status, items) in groups)
-                    if (items.isNotEmpty) ..._tenantSection(status, items),
-                  if (state.monthExpenses.isNotEmpty)
-                    ..._expenseSection(state.monthExpenses),
+                  for (final (status, items) in visibleGroups)
+                    if (items.isNotEmpty)
+                      ..._tenantSection(status, items,
+                          collapse: filter == _Filter.all && _query.isEmpty),
+                  if (visibleExpenses.isNotEmpty)
+                    ..._expenseSection(visibleExpenses,
+                        collapse: filter == _Filter.all && _query.isEmpty),
                   const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
                 ],
               ),
@@ -260,31 +377,38 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
   }
 
   List<Widget> _tenantSection(
-      PaymentStatus status, List<TenantPaymentStatus> items) {
+      PaymentStatus status, List<TenantPaymentStatus> items,
+      {required bool collapse}) {
     final (color, title) = _statusStyle(status);
     final paid = status == PaymentStatus.paid;
     final total = items.fold<double>(
         0, (sum, t) => sum + (paid ? t.paidAmount : t.balance));
+    final key = _filterFor(status);
+    final shown = _shownCount(key, items.length, collapse);
     return [
       ..._sectionHeader(title, items.length, formatMoney(total), color: color),
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         sliver: SliverToBoxAdapter(
           child: _Group(children: [
-            for (final item in items)
+            for (final item in items.take(shown))
               _TenantRow(
                 item: item,
                 status: status,
                 onTap: () => _tenantActions(item, status),
               ),
+            if (collapse && items.length > _previewCount)
+              _showMoreRow(key, items.length),
           ]),
         ),
       ),
     ];
   }
 
-  List<Widget> _expenseSection(List<ExpenseModel> expenses) {
+  List<Widget> _expenseSection(List<ExpenseModel> expenses,
+      {required bool collapse}) {
     final total = expenses.fold<double>(0, (sum, e) => sum + e.amount);
+    final shown = _shownCount(_Filter.expenses, expenses.length, collapse);
     return [
       ..._sectionHeader(
           'Expenses & refunds', expenses.length, '− ${formatMoney(total)}'),
@@ -292,16 +416,141 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 20),
         sliver: SliverToBoxAdapter(
           child: _Group(children: [
-            for (final expense in expenses)
+            for (final expense in expenses.take(shown))
               _ExpenseRow(
                 expense: expense,
                 onTap: () => context.push(
                     '/rooms/${Uri.encodeComponent(expense.roomId)}/expenses'),
               ),
+            if (collapse && expenses.length > _previewCount)
+              _showMoreRow(_Filter.expenses, expenses.length),
           ]),
         ),
       ),
     ];
+  }
+
+  int _shownCount(_Filter key, int length, bool collapse) =>
+      !collapse || _expanded.contains(key)
+          ? length
+          : length.clamp(0, _previewCount);
+
+  /// "Show all 12" / "Show less" at the foot of a long section.
+  Widget _showMoreRow(_Filter key, int length) {
+    final open = _expanded.contains(key);
+    return InkWell(
+      key: ValueKey('show-more-${key.name}'),
+      onTap: () =>
+          setState(() => open ? _expanded.remove(key) : _expanded.add(key)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              open ? 'Show less' : 'Show all $length',
+              style: const TextStyle(
+                color: AppTheme.primaryColor,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              open ? CupertinoIcons.chevron_up : CupertinoIcons.chevron_down,
+              size: 14,
+              color: AppTheme.primaryColor,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Chips to show one list at a time, plus search once the month is busy.
+  Widget _filterBar(Map<_Filter, int> counts, _Filter filter, bool showSearch) {
+    final chips = <(_Filter, String, Color?)>[
+      (_Filter.all, 'All', null),
+      for (final status in const [
+        PaymentStatus.overdue,
+        PaymentStatus.partial,
+        PaymentStatus.upcoming,
+        PaymentStatus.paid,
+      ])
+        (_filterFor(status), _statusStyle(status).$2, _statusStyle(status).$1),
+      (_Filter.expenses, 'Expenses', AppTheme.secondaryTextColor),
+    ];
+    return Container(
+      color: AppTheme.backgroundColor,
+      padding: const EdgeInsets.only(top: 8, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showSearch)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: SizedBox(
+                height: 44,
+                child: TextField(
+                  key: const ValueKey('financials-search'),
+                  controller: _search,
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Search tenant, room or expense',
+                    prefixIcon: const Icon(CupertinoIcons.search, size: 18),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(CupertinoIcons.clear_circled_solid,
+                                size: 18),
+                            onPressed: () => setState(() {
+                              _search.clear();
+                              _query = '';
+                            }),
+                          ),
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: EdgeInsets.zero,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: _border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: _border),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              children: [
+                for (final (key, label, color) in chips)
+                  if (key == _Filter.all || (counts[key] ?? 0) > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: _FilterChip(
+                        key: ValueKey('filter-${key.name}'),
+                        label: label,
+                        count: key == _Filter.all ? null : counts[key],
+                        color: color,
+                        selected: filter == key,
+                        onTap: () => setState(() => _filter = key),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _fact(String label, String value) => Padding(
@@ -758,7 +1007,8 @@ class _SummaryCard extends StatelessWidget {
       );
 }
 
-/// One stacked bar showing how many tenants are in each status.
+/// One stacked bar showing how many tenants are in each status. The filter
+/// chips below it carry the labels and counts.
 class _StatusStrip extends StatelessWidget {
   final List<(PaymentStatus, List<TenantPaymentStatus>)> groups;
   const _StatusStrip({required this.groups});
@@ -790,30 +1040,89 @@ class _StatusStrip extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 14,
-          runSpacing: 4,
-          children: [
-            for (final (status, count) in shown)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                        color: _statusStyle(status).$1, shape: BoxShape.circle),
-                  ),
-                  const SizedBox(width: 6),
-                  Text('$count ${_statusStyle(status).$2.toLowerCase()}',
-                      style: const TextStyle(
-                          fontSize: 12, color: AppTheme.secondaryTextColor)),
-                ],
-              ),
-          ],
-        ),
       ],
+    );
+  }
+}
+
+/// Keeps the filter chips (and search) stuck under the app bar while the
+/// lists scroll.
+class _FilterBarDelegate extends SliverPersistentHeaderDelegate {
+  final double height;
+  final Widget child;
+  _FilterBarDelegate({required this.height, required this.child});
+
+  @override
+  double get minExtent => height;
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlaps) =>
+      SizedBox.expand(child: child);
+
+  // Rebuilt each frame by the parent, so always repaint with fresh state.
+  @override
+  bool shouldRebuild(_FilterBarDelegate old) => true;
+}
+
+class _FilterChip extends StatelessWidget {
+  final String label;
+  final int? count;
+  final Color? color;
+  final bool selected;
+  final VoidCallback onTap;
+  const _FilterChip({
+    super.key,
+    required this.label,
+    required this.count,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = selected ? Colors.white : AppTheme.textColor;
+    return Material(
+      color: selected ? AppTheme.textColor : Colors.white,
+      shape: StadiumBorder(
+        side: BorderSide(color: selected ? AppTheme.textColor : _border),
+      ),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (color != null) ...[
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration:
+                      BoxDecoration(color: color, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(label,
+                  style: TextStyle(
+                      color: fg, fontSize: 13, fontWeight: FontWeight.w600)),
+              if (count != null) ...[
+                const SizedBox(width: 6),
+                Text('$count',
+                    style: TextStyle(
+                        color: selected
+                            ? Colors.white70
+                            : AppTheme.secondaryTextColor,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500)),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

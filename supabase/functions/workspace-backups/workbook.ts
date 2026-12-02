@@ -60,7 +60,7 @@ async function google<T>(url: string, token: string, body?: object) {
 async function sheetMetadata(id: string, token: string) {
   const query = new URLSearchParams({
     fields:
-      "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount))",
+      "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))",
   });
   const workbook = await google<{ sheets: { properties: Sheet }[] }>(
     `${sheets}/${encodeURIComponent(id)}?${query}`,

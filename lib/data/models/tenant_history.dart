@@ -76,6 +76,30 @@ class TenantHistory {
   static final _nonDigits = RegExp(r'\D');
 }
 
+/// One row per customer: a returning customer's earlier stays are folded into
+/// their current one (the active stay, or else the most recent). Earlier
+/// stays stay on record and still show in the tenant's history.
+List<TenantModel> currentStays(Iterable<TenantModel> tenants) {
+  final latest = <String, TenantModel>{};
+  final unlinked = <TenantModel>[];
+  for (final tenant in tenants) {
+    final key = tenant.customerKey;
+    if (key == null) {
+      unlinked.add(tenant);
+      continue;
+    }
+    final kept = latest[key];
+    if (kept == null || _isMoreCurrent(tenant, kept)) latest[key] = tenant;
+  }
+  final keep = {...latest.values, ...unlinked};
+  return tenants.where(keep.contains).toList();
+}
+
+bool _isMoreCurrent(TenantModel a, TenantModel b) {
+  if (a.active != b.active) return a.active;
+  return a.joiningDate.isAfter(b.joiningDate);
+}
+
 /// A booking's rent may already be present in the Payments data.
 Iterable<PaymentModel> paymentsWithBookingRent(
     List<PaymentModel> payments, Iterable<BookingModel> bookings) sync* {

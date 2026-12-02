@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/models/bed_model.dart';
 import '../../data/models/billing_snapshot.dart';
+import '../../data/models/tenant_history.dart' show currentStays;
 import '../../data/models/tenant_model.dart';
 import '../blocs/management/management_bloc.dart';
 import '../theme/app_theme.dart';
@@ -468,7 +469,8 @@ class _TenantRow {
       paidThisMonth[p.tenantId] = (paidThisMonth[p.tenantId] ?? 0) + p.settled;
     }
 
-    return state.tenants.map((t) {
+    // A returning customer is one tenant: show only their current stay.
+    return currentStays(state.tenants).map((t) {
       final room = rooms[t.roomId];
       final bed = beds[t.bedId];
       final rent = t.active ? BillingSnapshot.rentForMonth(t, now) : 0.0;

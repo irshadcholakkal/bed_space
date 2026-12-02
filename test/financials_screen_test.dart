@@ -133,4 +133,88 @@ void main() {
     expect(find.text('Yesterday'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  _busyMonthTests();
+}
+
+/// Twelve tenants who paid in full and one who paid part.
+class _BusyRepository extends Fake implements ManagementRepository {
+  static String name(int i) => 'Tenant ${i.toString().padLeft(2, '0')}';
+
+  @override
+  Future<void> syncWithSheets() async {}
+
+  @override
+  Stream<Map<String, dynamic>> getAllDataStream() => Stream.value({
+        'buildings': const <BuildingModel>[],
+        'rooms': const <RoomModel>[],
+        'tenants': [
+          for (var i = 1; i <= 12; i++) _tenant('$i', name(i)),
+          _tenant('99', 'Partial Person'),
+        ],
+        'bookings': const <BookingModel>[],
+        'payments': [
+          for (var i = 1; i <= 12; i++)
+            PaymentModel(
+                tenantId: '$i',
+                amount: 1000,
+                paymentMonth: _month,
+                paidDate: _now),
+          PaymentModel(
+              tenantId: '99',
+              amount: 400,
+              paymentMonth: _month,
+              paidDate: _now),
+        ],
+        'expenses': const <ExpenseModel>[],
+      });
+}
+
+void _busyMonthTests() {
+  testWidgets('Long lists show 5 rows, then expand, filter and search',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 4000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider(
+            create: (_) => FinancialBloc(repository: _BusyRepository())),
+        BlocProvider(
+            create: (_) => ManagementBloc(repository: _BusyRepository())),
+      ],
+      child: const MaterialApp(home: TenantPaymentsScreen()),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    int paidRows() => [
+          for (var i = 1; i <= 12; i++)
+            find.text(_BusyRepository.name(i)).evaluate().length
+        ].fold(0, (a, b) => a + b);
+
+    expect(find.text('Paid · 12'), findsOneWidget);
+    expect(paidRows(), 5);
+    expect(find.text('Show all 12'), findsOneWidget);
+
+    await tester.tap(find.text('Show all 12'));
+    await tester.pump();
+    expect(paidRows(), 12);
+    expect(find.text('Show less'), findsOneWidget);
+
+    // A chip shows one list on its own.
+    await tester.tap(find.byKey(const ValueKey('filter-partial')));
+    await tester.pump();
+    expect(find.text('Paid · 12'), findsNothing);
+    expect(find.text('Partially paid · 1'), findsOneWidget);
+
+    // Search narrows every list.
+    await tester.tap(find.byKey(const ValueKey('filter-all')));
+    await tester.enterText(
+        find.byKey(const ValueKey('financials-search')), 'tenant 07');
+    await tester.pump();
+    expect(paidRows(), 1);
+    expect(find.text('Partial Person'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
