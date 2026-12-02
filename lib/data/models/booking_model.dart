@@ -74,6 +74,26 @@ class BookingModel {
         'refund_amount': refund ?? refundAmount
       });
 
+  /// The same booking moved to another date, bed, rent or due day.
+  BookingModel rescheduled({
+    DateTime? moveInDate,
+    String? buildingId,
+    String? roomId,
+    String? bedId,
+    double? rentAmount,
+    int? rentDueDay,
+  }) =>
+      BookingModel.fromJson({
+        ...toJson(),
+        if (moveInDate != null)
+          'move_in_date': day(moveInDate).toIso8601String().split('T').first,
+        if (buildingId != null) 'building_id': buildingId,
+        if (roomId != null) 'room_id': roomId,
+        if (bedId != null) 'bed_id': bedId,
+        if (rentAmount != null) 'rent_amount': rentAmount,
+        if (rentDueDay != null) 'rent_due_day': rentDueDay,
+      });
+
   void validate() {
     if ([bookingId, tenantName, phone, buildingId, roomId, bedId]
         .any((value) => value.trim().isEmpty)) {

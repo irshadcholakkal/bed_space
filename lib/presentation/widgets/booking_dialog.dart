@@ -30,6 +30,295 @@ Future<void> showBookingDialog(BuildContext context, {String? bedId}) async {
           child: _BookingForm(repository: repository, bedId: bedId)));
 }
 
+/// When an occupied bed frees up: the last scheduled checkout on it, or
+/// null when it is free now. Beds that never free up are not bookable.
+DateTime? bedFreeFrom(ManagementLoaded state, BedModel bed) {
+  final occupants = state.tenants
+      .where((tenant) => tenant.active && tenant.bedId == bed.bedId);
+  if (occupants.isEmpty) return null;
+  return occupants
+      .map((tenant) => BookingModel.day(tenant.checkoutDate!))
+      .reduce((a, b) => a.isAfter(b) ? a : b);
+}
+
+/// Bookable for [moveIn]: not reserved by another booking than [ignore], in
+/// an open room, and empty by then (any tenant checks out on or before it).
+bool bedBookable(ManagementLoaded state, BedModel bed, DateTime moveIn,
+    {String? ignore}) {
+  if (bed.bedId == null ||
+      state.bookings.any((booking) =>
+          booking.bedId == bed.bedId &&
+          booking.bookingId != ignore &&
+          booking.status == BookingStatus.reserved)) {
+    return false;
+  }
+  if (!state.rooms.any(
+      (room) => room.roomId == bed.roomId && room.isAvailable(state.rooms))) {
+    return false;
+  }
+  final occupants = state.tenants
+      .where((tenant) => tenant.active && tenant.bedId == bed.bedId);
+  if (occupants.isEmpty) return bed.status == BedStatus.vacant;
+  return occupants.every((tenant) =>
+      tenant.checkoutDate != null &&
+      !BookingModel.day(tenant.checkoutDate!).isAfter(moveIn));
+}
+
+/// Move a reserved booking to another date, bed or rent.
+Future<void> showChangeBookingDialog(
+    BuildContext context, BookingModel booking) async {
+  final bloc = context.read<ManagementBloc>();
+  final repository = context.read<ManagementRepository>();
+  await showFormSheet<void>(
+      context,
+      (_) => BlocProvider.value(
+          value: bloc,
+          child: _ChangeBookingForm(repository: repository, booking: booking)));
+}
+
+class _ChangeBookingForm extends StatefulWidget {
+  final ManagementRepository repository;
+  final BookingModel booking;
+  const _ChangeBookingForm({required this.repository, required this.booking});
+  @override
+  State<_ChangeBookingForm> createState() => _ChangeBookingFormState();
+}
+
+class _ChangeBookingFormState extends State<_ChangeBookingForm> {
+  late DateTime _moveIn = _initialMoveIn;
+  late String? _bedId = widget.booking.bedId;
+  late String? _buildingId = widget.booking.buildingId;
+  late int _dueDay = widget.booking.rentDueDay;
+  late bool _dueDayEdited =
+      widget.booking.rentDueDay != widget.booking.moveInDate.day;
+  late final _rent =
+      TextEditingController(text: _amount(widget.booking.rentAmount));
+  String? _error;
+  bool _saving = false;
+
+  /// A past-dated reservation can only move to today or later.
+  DateTime get _initialMoveIn {
+    final today = BookingModel.day(DateTime.now());
+    final booked = BookingModel.day(widget.booking.moveInDate);
+    return booked.isBefore(today) ? today : booked;
+  }
+
+  @override
+  void dispose() {
+    _rent.dispose();
+    super.dispose();
+  }
+
+  void _setMoveIn(DateTime date) => setState(() {
+        _moveIn = BookingModel.day(date);
+        if (!_dueDayEdited) _dueDay = _moveIn.day;
+        _error = null;
+      });
+
+  Future<void> _save(BedModel? bed, RoomModel? room, List<BedModel> roomBeds,
+      List<RoomModel> rooms) async {
+    final rent = parseMoney(_rent.text);
+    final problem = bed == null || room == null
+        ? 'Choose a bed that is free on ${DateFormat('d MMM').format(_moveIn)}.'
+        : rent == null || rent <= 0
+            ? 'Enter the monthly rent.'
+            : null;
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.changeBooking(widget.booking.bookingId,
+          moveInDate: _moveIn,
+          bedId: bed!.bedId!,
+          rentAmount: rent!,
+          rentDueDay: _dueDay);
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.pop(context);
+      messenger?.showSnackBar(SnackBar(
+          content: Text('${widget.booking.tenantName} now moves into '
+              '${bedLabel(room!, bed, roomBeds)}, ${room.displayName(rooms)} '
+              'on ${DateFormat('d MMM').format(_moveIn)}.')));
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = friendlyMessage(error);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<ManagementBloc, ManagementState>(builder: (context, state) {
+        if (state is! ManagementLoaded) {
+          return const FormSheet(
+            title: 'Change booking',
+            actionLabel: 'Save changes',
+            onAction: null,
+            children: [
+              Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            ],
+          );
+        }
+        final booking = widget.booking;
+        final buildings = state.buildings;
+        final rooms = state.rooms;
+        List<BedModel> bedsOf(String? roomId) =>
+            state.beds.where((bed) => bed.roomId == roomId).toList();
+        bool free(BedModel bed) =>
+            bedBookable(state, bed, _moveIn, ignore: booking.bookingId);
+
+        final candidate = state.beds
+            .where((bed) => bed.bedId == _bedId && free(bed))
+            .firstOrNull;
+        final room = candidate == null
+            ? null
+            : rooms.where((r) => r.roomId == candidate.roomId).firstOrNull;
+        final bed = room == null ? null : candidate;
+        final building = buildings
+            .where((b) => b.buildingId == room?.buildingId)
+            .cast<BuildingModel?>()
+            .firstOrNull;
+        final lostBed = _bedId != null && bed == null;
+        final freeFrom = bed == null ? null : bedFreeFrom(state, bed);
+        final roomBeds = bedsOf(room?.roomId);
+        final day = DateFormat('d MMM');
+        final rent = parseMoney(_rent.text);
+        final changed = bed != null &&
+            (bed.bedId != booking.bedId ||
+                _moveIn != BookingModel.day(booking.moveInDate) ||
+                rent != booking.rentAmount ||
+                _dueDay != booking.rentDueDay);
+
+        return FormSheet(
+          title: 'Change booking',
+          subtitle: '${booking.tenantName} · booked for '
+              '${day.format(booking.moveInDate)}',
+          summary: bed == null
+              ? null
+              : '${booking.tenantName} → ${bedLabel(room!, bed, roomBeds)}, '
+                  '${room.displayName(rooms)} · moves in ${day.format(_moveIn)}',
+          error: _error,
+          busy: _saving,
+          busyLabel: 'Saving…',
+          actionLabel: 'Save changes',
+          onAction: changed ? () => _save(bed, room, roomBeds, rooms) : null,
+          children: [
+            FormSection(
+              title: '1 · Move-in date',
+              hint: 'Beds are shown free if they are empty by this day.',
+              children: [
+                QuickDateField(
+                  label: 'Moves in',
+                  value: _moveIn,
+                  shortcuts: const {0: 'Today', 1: 'Tomorrow', 7: 'In a week'},
+                  firstDate: BookingModel.day(DateTime.now()),
+                  lastDate: DateTime(DateTime.now().year + 5, 12, 31),
+                  onChanged: _setMoveIn,
+                ),
+              ],
+            ),
+            FormSection(
+              title: '2 · Bed',
+              children: [
+                if (bed != null) ...[
+                  ChosenBedCard(
+                    title: bedLabel(room!, bed, roomBeds),
+                    place: [
+                      room.displayName(rooms),
+                      if (building != null) building.buildingName,
+                    ].join(' · '),
+                    price: formatMoney(bedRent(room, bed)),
+                    onChange:
+                        _saving ? () {} : () => setState(() => _bedId = null),
+                  ),
+                  if (freeFrom != null)
+                    FormNote(
+                        'Someone lives here until ${day.format(freeFrom)}. '
+                        'They stay checked in until you confirm their '
+                        'checkout.',
+                        muted: true),
+                ] else ...[
+                  if (lostBed)
+                    FormNote('That bed is not free on ${day.format(_moveIn)}. '
+                        'Pick another bed or a later date.'),
+                  ...freeBedPicker(
+                    buildings: buildings,
+                    rooms: rooms,
+                    bedsOf: bedsOf,
+                    free: free,
+                    buildingId: _buildingId,
+                    selectedBedId: _bedId,
+                    bedNote: (b) {
+                      final from = bedFreeFrom(state, b);
+                      return from == null ? null : 'free ${day.format(from)}';
+                    },
+                    onBuilding: (id) => setState(() {
+                      _buildingId = id;
+                      _bedId = null;
+                    }),
+                    onBed: (room, bed) => setState(() {
+                      _bedId = bed.bedId;
+                      _buildingId = room.buildingId;
+                      _error = null;
+                    }),
+                  ),
+                ],
+              ],
+            ),
+            FormSection(title: '3 · Rent', children: [
+              MoneyField(
+                controller: _rent,
+                enabled: !_saving,
+                label: 'Monthly rent',
+                helper: bed != null && rent != bedRent(room!, bed)
+                    ? 'Bed price is ${formatMoney(bedRent(room, bed))}'
+                    : null,
+                onChanged: (_) => setState(() => _error = null),
+              ),
+              DropdownButtonFormField<int>(
+                key: ValueKey('change-due/$_dueDay'),
+                initialValue: _dueDay,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                    labelText: 'Rent due every month on',
+                    prefixIcon: Icon(CupertinoIcons.bell)),
+                items: [
+                  for (var d = 1; d <= 31; d++)
+                    DropdownMenuItem(
+                        value: d,
+                        child: Text(d == _moveIn.day
+                            ? 'the ${ordinalDay(d)} (move-in day)'
+                            : 'the ${ordinalDay(d)}')),
+                ],
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() {
+                          _dueDay = value ?? _dueDay;
+                          _dueDayEdited = true;
+                        }),
+              ),
+              if (booking.rentPaid > 0)
+                FormNote(
+                    'The ${formatMoney(booking.rentPaid)} rent already paid '
+                    'counts toward ${DateFormat('MMMM yyyy').format(_moveIn)}.',
+                    muted: true),
+            ]),
+          ],
+        );
+      });
+}
+
 class _BookingForm extends StatefulWidget {
   final ManagementRepository repository;
   final String? bedId;
@@ -103,37 +392,11 @@ class _BookingFormState extends State<_BookingForm> {
         _error = null;
       });
 
-  /// When an occupied bed frees up: the last scheduled checkout on it, or
-  /// null when it is free now. Beds that never free up are not bookable.
-  DateTime? _freeFrom(ManagementLoaded state, BedModel bed) {
-    final occupants = state.tenants
-        .where((tenant) => tenant.active && tenant.bedId == bed.bedId);
-    if (occupants.isEmpty) return null;
-    return occupants
-        .map((tenant) => BookingModel.day(tenant.checkoutDate!))
-        .reduce((a, b) => a.isAfter(b) ? a : b);
-  }
+  DateTime? _freeFrom(ManagementLoaded state, BedModel bed) =>
+      bedFreeFrom(state, bed);
 
-  /// Bookable for the chosen move-in date: not reserved, in an open room,
-  /// and empty by then (any tenant on it checks out on or before it).
-  bool _bookable(ManagementLoaded state, BedModel bed) {
-    if (bed.bedId == null ||
-        state.bookings.any((booking) =>
-            booking.bedId == bed.bedId &&
-            booking.status == BookingStatus.reserved)) {
-      return false;
-    }
-    if (!state.rooms.any(
-        (room) => room.roomId == bed.roomId && room.isAvailable(state.rooms))) {
-      return false;
-    }
-    final occupants = state.tenants
-        .where((tenant) => tenant.active && tenant.bedId == bed.bedId);
-    if (occupants.isEmpty) return bed.status == BedStatus.vacant;
-    return occupants.every((tenant) =>
-        tenant.checkoutDate != null &&
-        !BookingModel.day(tenant.checkoutDate!).isAfter(_moveIn));
-  }
+  bool _bookable(ManagementLoaded state, BedModel bed) =>
+      bedBookable(state, bed, _moveIn);
 
   void _setMoveIn(DateTime date) => setState(() {
         _moveIn = BookingModel.day(date);

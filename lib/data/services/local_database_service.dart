@@ -393,36 +393,7 @@ class LocalDatabaseService {
     }
     final db = await database;
     await db.transaction((txn) async {
-      final rooms = (await txn.query('rooms')).map(RoomModel.fromJson).toList();
-      final room =
-          rooms.where((room) => room.roomId == booking.roomId).firstOrNull;
-      final beds = await txn
-          .query('beds', where: 'bed_id = ?', whereArgs: [booking.bedId]);
-      final reservations = await txn.query('bookings',
-          where: 'bed_id = ? AND status = ?',
-          whereArgs: [booking.bedId, 'reserved']);
-      final occupants = (await txn.query('tenants',
-              where: 'bed_id = ? AND active = ?',
-              whereArgs: [booking.bedId, 'TRUE']))
-          .map(TenantModel.fromJson)
-          .toList();
-      if (room == null ||
-          !room.isAvailable(rooms) ||
-          room.buildingId != booking.buildingId ||
-          beds.isEmpty ||
-          beds.first['room_id'] != booking.roomId ||
-          reservations.isNotEmpty) {
-        throw StateError(
-            'Choose an available bed without an existing booking.');
-      }
-      if (occupants.any((tenant) =>
-              tenant.checkoutDate == null ||
-              BookingModel.day(tenant.checkoutDate!)
-                  .isAfter(BookingModel.day(booking.moveInDate))) ||
-          (occupants.isEmpty && beds.first['status'] == 'OCCUPIED')) {
-        throw StateError(
-            'Schedule the current tenant’s checkout before the move-in date.');
-      }
+      await _ensureBedBookable(txn, booking);
       final payload = booking.toJson();
       payload['customer_id'] =
           TenantModel.parseCustomerId(booking.customerId) ?? booking.bookingId;
@@ -430,6 +401,96 @@ class LocalDatabaseService {
       final payment = booking.rentPayment;
       if (payment != null) await txn.insert('payments', payment.toJson());
       await _queueBooking(txn, 'ADD_BOOKING', payload);
+      revision++;
+    });
+  }
+
+  /// Throws unless [booking]'s bed is in an open room, has no other
+  /// reservation, and is empty by its move-in date.
+  Future<void> _ensureBedBookable(Transaction txn, BookingModel booking) async {
+    final rooms = (await txn.query('rooms')).map(RoomModel.fromJson).toList();
+    final room =
+        rooms.where((room) => room.roomId == booking.roomId).firstOrNull;
+    final beds = await txn
+        .query('beds', where: 'bed_id = ?', whereArgs: [booking.bedId]);
+    final reservations = await txn.query('bookings',
+        where: 'bed_id = ? AND status = ? AND booking_id != ?',
+        whereArgs: [booking.bedId, 'reserved', booking.bookingId]);
+    final occupants = (await txn.query('tenants',
+            where: 'bed_id = ? AND active = ?',
+            whereArgs: [booking.bedId, 'TRUE']))
+        .map(TenantModel.fromJson)
+        .toList();
+    if (room == null ||
+        !room.isAvailable(rooms) ||
+        room.buildingId != booking.buildingId ||
+        beds.isEmpty ||
+        beds.first['room_id'] != booking.roomId ||
+        reservations.isNotEmpty) {
+      throw StateError('Choose an available bed without an existing booking.');
+    }
+    if (occupants.any((tenant) =>
+            tenant.checkoutDate == null ||
+            BookingModel.day(tenant.checkoutDate!)
+                .isAfter(BookingModel.day(booking.moveInDate))) ||
+        (occupants.isEmpty && beds.first['status'] == 'OCCUPIED')) {
+      throw StateError(
+          'Schedule the current tenant’s checkout before the move-in date.');
+    }
+  }
+
+  /// Keeps the rent paid at booking on the (possibly new) move-in month.
+  /// Returns the updated payment, or null when none was taken.
+  Future<PaymentModel?> _moveBookingRent(
+      Transaction txn, BookingModel booking) async {
+    final payment = booking.rentPayment;
+    if (payment == null) return null;
+    final rows = await txn.query('payments',
+        where: 'payment_id = ?', whereArgs: [payment.paymentId]);
+    if (rows.isEmpty) return null;
+    final updated = PaymentModel.fromJson(
+        {...rows.first, 'payment_month': booking.rentMonth});
+    await txn.update('payments', updated.toJson(),
+        where: 'payment_id = ?', whereArgs: [payment.paymentId]);
+    return updated;
+  }
+
+  /// Change a reserved booking's move-in date, bed, rent or due day.
+  Future<void> changeBooking(String id,
+      {required DateTime moveInDate,
+      required String bedId,
+      required double rentAmount,
+      required int rentDueDay}) async {
+    if (BookingModel.day(moveInDate)
+        .isBefore(BookingModel.day(DateTime.now()))) {
+      throw StateError('Choose today or a future move-in date.');
+    }
+    final db = await database;
+    await db.transaction((txn) async {
+      final booking = await _reservedBooking(txn, id);
+      final beds =
+          await txn.query('beds', where: 'bed_id = ?', whereArgs: [bedId]);
+      if (beds.isEmpty) throw StateError('That bed no longer exists.');
+      final roomId = beds.first['room_id'].toString();
+      final rooms =
+          await txn.query('rooms', where: 'room_id = ?', whereArgs: [roomId]);
+      if (rooms.isEmpty) throw StateError('That room no longer exists.');
+      final updated = booking.rescheduled(
+          moveInDate: moveInDate,
+          buildingId: RoomModel.fromJson(rooms.first).buildingId,
+          roomId: roomId,
+          bedId: bedId,
+          rentAmount: rentAmount,
+          rentDueDay: rentDueDay);
+      updated.validate();
+      await _ensureBedBookable(txn, updated);
+      await txn.update('bookings', updated.toJson(),
+          where: 'booking_id = ?', whereArgs: [id]);
+      final payment = await _moveBookingRent(txn, updated);
+      await _queueBooking(txn, 'UPDATE_BOOKING', {
+        'booking': updated.toJson(),
+        'payment': payment?.toJson(),
+      });
       revision++;
     });
   }
@@ -443,13 +504,24 @@ class LocalDatabaseService {
     return BookingModel.fromJson(rows.first);
   }
 
-  Future<void> checkInBooking(String id) async {
+  /// Turn a reservation into a tenant. With [early], a booking for a later
+  /// date checks in today instead, when its bed is already empty; the
+  /// move-in date (and a due day that followed it) moves to today.
+  Future<void> checkInBooking(String id, {bool early = false}) async {
     final db = await database;
     await db.transaction((txn) async {
-      final booking = await _reservedBooking(txn, id);
-      if (BookingModel.day(booking.moveInDate)
-          .isAfter(BookingModel.day(DateTime.now()))) {
+      var booking = await _reservedBooking(txn, id);
+      final today = BookingModel.day(DateTime.now());
+      final movesEarly = BookingModel.day(booking.moveInDate).isAfter(today);
+      if (movesEarly && !early) {
         throw StateError('Check-in is available on the booked move-in date.');
+      }
+      if (movesEarly) {
+        booking = booking.rescheduled(
+            moveInDate: today,
+            rentDueDay: booking.rentDueDay == booking.moveInDate.day
+                ? today.day
+                : null);
       }
       final beds = await txn
           .query('beds', where: 'bed_id = ?', whereArgs: [booking.bedId]);
@@ -477,9 +549,11 @@ class LocalDatabaseService {
           where: 'booking_id = ?', whereArgs: [id]);
       await txn.update('beds', {'status': 'OCCUPIED'},
           where: 'bed_id = ?', whereArgs: [booking.bedId]);
+      final payment = movesEarly ? await _moveBookingRent(txn, booking) : null;
       await _queueBooking(txn, 'CHECK_IN_BOOKING', {
         'booking': updated.toJson(),
         'tenant': checkedIn.toJson(),
+        if (payment != null) 'payment': payment.toJson(),
       });
       revision++;
     });

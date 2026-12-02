@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import '../../data/models/bed_model.dart';
 import '../../data/models/booking_model.dart';
 import '../../data/repositories/management_repository.dart';
 import '../blocs/management/management_bloc.dart';
@@ -164,6 +165,13 @@ class _BookingsScreenState extends State<BookingsScreen> {
         .firstOrNull;
     final due = !BookingModel.day(booking.moveInDate)
         .isAfter(BookingModel.day(DateTime.now()));
+    // Before the move-in date, the guest can come early if the bed is empty.
+    final canCheckInEarly = !due &&
+        occupant == null &&
+        bed?.status == BedStatus.vacant &&
+        room != null &&
+        room.isAvailable(state.rooms);
+    final today = DateFormat('dd MMM yyyy').format(DateTime.now());
     return Card(
         child: Padding(
             padding: const EdgeInsets.all(20),
@@ -199,16 +207,20 @@ class _BookingsScreenState extends State<BookingsScreen> {
                 const SizedBox(height: 12),
                 Wrap(spacing: 8, runSpacing: 8, children: [
                   FilledButton(
-                      onPressed: _busy || !due || occupant != null
+                      onPressed: _busy ||
+                              (!due && !canCheckInEarly) ||
+                              occupant != null
                           ? null
                           : () async {
                               final confirmed = await showDialog<bool>(
                                   context: context,
                                   builder: (context) => AlertDialog(
-                                        title: Text(
-                                            'Check in ${booking.tenantName}?'),
-                                        content: Text(
-                                            'The tenant account will use the booked move-in date ${DateFormat('dd MMM yyyy').format(booking.moveInDate)} and the saved advance and rent payment.'),
+                                        title: Text(due
+                                            ? 'Check in ${booking.tenantName}?'
+                                            : 'Check in ${booking.tenantName} early?'),
+                                        content: Text(due
+                                            ? 'The tenant account will use the booked move-in date ${DateFormat('dd MMM yyyy').format(booking.moveInDate)} and the saved advance and rent payment.'
+                                            : 'The bed is empty now. The move-in date changes from ${DateFormat('dd MMM yyyy').format(booking.moveInDate)} to today, $today, and the saved advance and rent payment move with it.'),
                                         actions: [
                                           TextButton(
                                               onPressed: () =>
@@ -224,15 +236,25 @@ class _BookingsScreenState extends State<BookingsScreen> {
                               if (confirmed == true && mounted) {
                                 await _run(() => context
                                     .read<ManagementRepository>()
-                                    .checkInBooking(booking.bookingId));
+                                    .checkInBooking(booking.bookingId,
+                                        early: !due));
                               }
                             },
-                      child: const Text('Check in')),
+                      child: Text(due || !canCheckInEarly
+                          ? 'Check in'
+                          : 'Check in early')),
+                  OutlinedButton(
+                      onPressed: _busy
+                          ? null
+                          : () => showChangeBookingDialog(context, booking),
+                      child: const Text('Change date or bed')),
                   TextButton(
                       onPressed: _busy ? null : () => _cancel(booking),
                       child: const Text('Cancel booking')),
                 ]),
-                if (!due) const Text('Check-in opens on the move-in date.'),
+                if (!due && !canCheckInEarly)
+                  const Text('Check-in opens on the move-in date, or as soon '
+                      'as the bed is empty.'),
                 if (due && occupant != null)
                   const Text(
                       'Confirm the current tenant’s checkout in Manage Tenants.'),

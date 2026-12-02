@@ -139,6 +139,18 @@ class SyncWorker {
         await sheetsService.addTenant(tenant);
         await sheetsService.updateBedStatus(booking.bedId, BedStatus.occupied);
         await sheetsService.saveBooking(booking);
+        if (payload['payment'] != null) {
+          await sheetsService
+              .addPayment(PaymentModel.fromJson(payload['payment']));
+        }
+        break;
+      case 'UPDATE_BOOKING':
+        await sheetsService
+            .saveBooking(BookingModel.fromJson(payload['booking']));
+        if (payload['payment'] != null) {
+          await sheetsService
+              .addPayment(PaymentModel.fromJson(payload['payment']));
+        }
         break;
       case 'CANCEL_BOOKING':
         await sheetsService

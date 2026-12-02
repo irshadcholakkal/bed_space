@@ -59,6 +59,30 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
   String? _added;
   int _addedCount = 0;
 
+  /// The amount text filled in from the space's landlord rent, so it can be
+  /// replaced or cleared without touching an amount typed by hand.
+  String? _filledRent;
+
+  /// With the Rent category, fills the amount from the chosen space's monthly
+  /// rent (set when editing the flat or room). A typed amount is kept.
+  void _fillRent(List<RoomModel> rooms) {
+    final typedByHand =
+        _amount.text.isNotEmpty && _amount.text != _filledRent;
+    if (typedByHand) return;
+    final space = rooms.where((room) => room.roomId == _roomId).firstOrNull;
+    final rent = _type == ExpenseType.rent ? space?.monthlyRent ?? 0 : 0.0;
+    if (rent > 0) {
+      final text = rent == rent.roundToDouble()
+          ? rent.toStringAsFixed(0)
+          : rent.toStringAsFixed(2);
+      _amount.text = text;
+      _filledRent = text;
+    } else if (_filledRent != null) {
+      _amount.clear();
+      _filledRent = null;
+    }
+  }
+
   @override
   void dispose() {
     _amount.dispose();
@@ -131,6 +155,7 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
       _added = 'Added $saved. Enter the next one.';
       _addedCount++;
       _amount.clear();
+      _filledRent = null;
       _note.clear();
       _error = null;
     });
@@ -166,7 +191,12 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
           secondaryLabel: 'Save and add another',
           onSecondary: () => _saveAndContinue(rooms),
           children: [
-            FormSection(title: 'How much', children: [
+            FormSection(
+                title: 'How much',
+                hint: _filledRent != null && _amount.text == _filledRent
+                    ? 'Filled in from this ${chosen?.isFlat == true ? 'flat' : 'space'}\'s monthly rent. Change it if this payment differs.'
+                    : null,
+                children: [
               MoneyField(
                   controller: _amount,
                   label: 'Amount',
@@ -186,7 +216,10 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
                         avatar: Icon(icon, size: 16),
                         label: Text(_categoryName(type)),
                         selected: _type == type,
-                        onSelected: (_) => setState(() => _type = type),
+                        onSelected: (_) => setState(() {
+                          _type = type;
+                          _fillRent(rooms);
+                        }),
                       ),
                   ]),
                 ]),
@@ -215,6 +248,7 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
                               _buildingId = value.buildingId;
                               _roomId = null;
                               _error = null;
+                              _fillRent(rooms);
                             }),
                           ),
                       ]),
@@ -295,6 +329,7 @@ class _AddExpenseFormState extends State<AddExpenseForm> {
           _roomId = value;
           _changingSpace = false;
           _error = null;
+          _fillRent(rooms);
         }),
       );
 }

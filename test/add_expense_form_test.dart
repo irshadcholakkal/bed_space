@@ -4,6 +4,7 @@ import 'package:bed_space/data/models/room_model.dart';
 import 'package:bed_space/data/repositories/management_repository.dart';
 import 'package:bed_space/presentation/blocs/management/management_bloc.dart';
 import 'package:bed_space/presentation/widgets/add_expense_form.dart';
+import 'package:bed_space/presentation/widgets/form_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +21,9 @@ class RecordingBloc extends ManagementBloc {
 }
 
 RoomModel _space(String id, String number,
-        {RoomType type = RoomType.bedspace, String? parent}) =>
+        {RoomType type = RoomType.bedspace,
+        String? parent,
+        double monthlyRent = 0}) =>
     RoomModel(
         roomId: id,
         roomType: type,
@@ -32,7 +35,8 @@ RoomModel _space(String id, String number,
         upperBedsCount: 0,
         lowerBedRent: type == RoomType.flat ? 0 : 500,
         upperBedRent: 0,
-        utilityCostMonthly: 0);
+        utilityCostMonthly: 0,
+        monthlyRent: monthlyRent);
 
 final _data = ManagementLoaded(
   buildings: [
@@ -41,7 +45,7 @@ final _data = ManagementLoaded(
   ],
   rooms: [
     _space('r10', '10'),
-    _space('f1', '101', type: RoomType.flat),
+    _space('f1', '101', type: RoomType.flat, monthlyRent: 4500),
     _space('p1', 'A', type: RoomType.partition, parent: 'f1'),
     _space('r2', '2'),
   ],
@@ -166,5 +170,48 @@ void main() {
     await pumpForm(tester);
     expect(find.byKey(const ValueKey('category-refund')), findsNothing);
     expect(find.byKey(const ValueKey('category-rent')), findsOneWidget);
+  });
+
+  Finder amountField() => find.descendant(
+      of: find.byType(MoneyField), matching: find.byType(TextField));
+  String amountText(WidgetTester tester) =>
+      tester.widget<TextField>(amountField()).controller!.text;
+
+  testWidgets('rent fills the amount from the flat\'s monthly rent',
+      (tester) async {
+    final bloc = await pumpForm(tester, roomId: 'f1');
+    await tester.tap(find.byKey(const ValueKey('category-rent')));
+    await tester.pump();
+    expect(amountText(tester), '4500');
+    expect(find.textContaining('monthly rent'), findsOneWidget);
+
+    // Another category takes the filled amount away again.
+    await tester.tap(find.byKey(const ValueKey('category-internet')));
+    await tester.pump();
+    expect(amountText(tester), '');
+
+    await tester.tap(find.byKey(const ValueKey('category-rent')));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Add expense'));
+    await tester.pumpAndSettle();
+    final expense = bloc.events.whereType<AddExpense>().single.expense;
+    expect(expense.expenseType, ExpenseType.rent);
+    expect(expense.amount, 4500);
+  });
+
+  testWidgets('rent keeps an amount typed by hand', (tester) async {
+    await pumpForm(tester, roomId: 'f1');
+    await tester.enterText(amountField(), '4200');
+    await tester.tap(find.byKey(const ValueKey('category-rent')));
+    await tester.pump();
+    expect(amountText(tester), '4200');
+  });
+
+  testWidgets('rent leaves the amount empty when no rent is set',
+      (tester) async {
+    await pumpForm(tester, roomId: 'r2');
+    await tester.tap(find.byKey(const ValueKey('category-rent')));
+    await tester.pump();
+    expect(amountText(tester), '');
   });
 }

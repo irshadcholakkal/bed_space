@@ -374,8 +374,22 @@ class ManagementRepository {
 
   Future<List<BookingModel>> getBookings() => _localService.getBookings();
 
-  Future<void> checkInBooking(String id) async {
-    await _localService.checkInBooking(id);
+  Future<void> checkInBooking(String id, {bool early = false}) async {
+    await _localService.checkInBooking(id, early: early);
+    _pushInBackground();
+    notifyDataChanged();
+  }
+
+  Future<void> changeBooking(String id,
+      {required DateTime moveInDate,
+      required String bedId,
+      required double rentAmount,
+      required int rentDueDay}) async {
+    await _localService.changeBooking(id,
+        moveInDate: moveInDate,
+        bedId: bedId,
+        rentAmount: rentAmount,
+        rentDueDay: rentDueDay);
     _pushInBackground();
     notifyDataChanged();
   }

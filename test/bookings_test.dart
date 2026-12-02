@@ -249,4 +249,96 @@ void main() {
       'booking:checkedIn'
     ]);
   });
+
+  String month(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}';
+
+  test('a reservation moves to a new date and bed, keeping its rent payment',
+      () async {
+    final later = DateTime(today.year, today.month + 2, 10);
+    final other = BedModel(
+        bedId: 'other',
+        roomId: 'room',
+        bedType: BedType.upper,
+        status: BedStatus.vacant);
+    await local.saveBeds([vacant, other]);
+    await local.createBooking(booking());
+    await local
+        .createBooking(booking(id: 'second').rescheduled(bedId: 'other'));
+    // The other bed is held by another booking.
+    await expectLater(
+        local.changeBooking('booking',
+            moveInDate: later, bedId: 'other', rentAmount: 1000, rentDueDay: 1),
+        throwsStateError);
+    await expectLater(
+        local.changeBooking('booking',
+            moveInDate: today.subtract(const Duration(days: 1)),
+            bedId: 'bed',
+            rentAmount: 1000,
+            rentDueDay: 1),
+        throwsStateError);
+    await local.cancelBooking('second', 0);
+    await local.changeBooking('booking',
+        moveInDate: later, bedId: 'other', rentAmount: 1100, rentDueDay: 10);
+    final changed = (await local.getBookings())
+        .singleWhere((item) => item.bookingId == 'booking');
+    expect(changed.moveInDate, later);
+    expect(changed.bedId, 'other');
+    expect(changed.rentAmount, 1100);
+    expect(changed.rentDueDay, 10);
+    expect(changed.status, BookingStatus.reserved);
+    final payment = (await local.getPayments())
+        .singleWhere((item) => item.paymentId == 'booking_rent_booking');
+    expect(payment.paymentMonth, month(later));
+    expect(payment.amount, 500);
+    // The old bed is free for someone else now.
+    await local.createBooking(booking(id: 'third'));
+    final queued = (await local.getMutationQueue())
+        .singleWhere((item) => item['type'] == 'UPDATE_BOOKING');
+    final payload = jsonDecode(queued['payload'] as String);
+    expect(payload['booking']['bed_id'], 'other');
+    expect(payload['payment']['payment_month'], month(later));
+  });
+
+  test('a later booking checks in early only when asked and the bed is empty',
+      () async {
+    final later =
+        DateTime(today.year, today.month + 1, today.day > 28 ? 28 : today.day);
+    final dated = booking(date: later).rescheduled(rentDueDay: later.day);
+    await local.createBooking(dated);
+    await commitTenant(occupant(checkout: later));
+    await expectLater(local.checkInBooking('booking'), throwsStateError);
+    // Someone still lives there.
+    await expectLater(
+        local.checkInBooking('booking', early: true), throwsStateError);
+    await commitTenant(occupant(checkout: today).copyWith(active: false));
+    await local.checkInBooking('booking', early: true);
+    final checkedIn = (await local.getBookings()).single;
+    expect(checkedIn.status, BookingStatus.checkedIn);
+    expect(checkedIn.moveInDate, today);
+    expect(checkedIn.rentDueDay, today.day);
+    final tenant =
+        (await local.getTenants()).singleWhere((tenant) => tenant.active);
+    expect(tenant.joiningDate, today);
+    expect((await local.getPayments()).single.paymentMonth, month(today));
+    final queued = (await local.getMutationQueue())
+        .singleWhere((item) => item['type'] == 'CHECK_IN_BOOKING');
+    expect(jsonDecode(queued['payload'] as String)['payment']['payment_month'],
+        month(today));
+  });
+
+  test('booking changes sync the booking and its moved payment', () async {
+    final sheets = _Sheets();
+    final moved = booking().rescheduled(bedId: 'other');
+    expect(
+        await SyncWorker().processMutation({
+          'type': 'UPDATE_BOOKING',
+          'payload': jsonEncode({
+            'booking': moved.toJson(),
+            'payment': moved.rentPayment!.toJson(),
+          }),
+        }, sheets),
+        isTrue);
+    expect(sheets.calls, ['booking:reserved', 'payment:booking_rent_booking']);
+  });
 }
