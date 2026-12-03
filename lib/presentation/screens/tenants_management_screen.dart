@@ -654,8 +654,6 @@ class _TenantCard extends StatelessWidget {
         dialogs.showEditTenantDialog(context, tenant);
       case 'checkout':
         dialogs.showCheckoutDialog(context, tenant, state.payments);
-      case 'delete':
-        dialogs.showDeleteTenantDialog(context, tenant);
     }
   }
 
@@ -820,8 +818,6 @@ class _TenantCard extends StatelessWidget {
           const PopupMenuDivider(),
           item('checkout', CupertinoIcons.square_arrow_right, 'Check out',
               const Color(0xFFB7791F)),
-          item('delete', CupertinoIcons.trash, 'Delete tenant',
-              AppTheme.errorColor),
         ],
       ],
     );

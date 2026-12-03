@@ -848,6 +848,36 @@ class LocalDatabaseService {
     });
   }
 
+  /// Removes everything recorded against a stay before the stay itself is
+  /// deleted: its payments (including rent taken at booking), the expenses
+  /// linked to it such as refunds, and the booking it was checked in from.
+  /// Each removal is queued so Google Sheets is cleared too.
+  Future<void> clearTenantAccounts(String tenantId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      Future<void> clear(String table, String key, String type,
+          {required String where, required List<Object?> args}) async {
+        final rows = await txn.query(table, columns: [key], where: where,
+            whereArgs: args);
+        for (final row in rows) {
+          final id = row[key] as String?;
+          if (id == null || id.isEmpty) continue;
+          await txn.delete(table, where: '$key = ?', whereArgs: [id]);
+          await _queueBooking(txn, type, {'id': id});
+        }
+      }
+
+      await clear('payments', 'payment_id', 'DELETE_PAYMENT',
+          where: 'tenant_id = ? OR payment_id = ?',
+          args: [tenantId, 'booking_rent_$tenantId']);
+      await clear('expenses', 'id', 'DELETE_EXPENSE',
+          where: 'tenant_id = ?', args: [tenantId]);
+      await clear('bookings', 'booking_id', 'DELETE_BOOKING',
+          where: 'booking_id = ?', args: [tenantId]);
+      revision++;
+    });
+  }
+
   Future<void> _saveBedStatus(
       Transaction txn, String bedId, BedStatus status) async {
     final changed = await txn.update('beds',

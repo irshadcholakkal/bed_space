@@ -416,7 +416,10 @@ class ManagementRepository {
     notifyDataChanged();
   }
 
+  /// Deletes the stay and clears its accounts: payments, linked expenses
+  /// (refunds) and the booking it came from.
   Future<void> deleteTenant(String id) async {
+    await _localService.clearTenantAccounts(id);
     await _enqueue('DELETE_TENANT', {'id': id});
     notifyDataChanged();
   }

@@ -54,6 +54,7 @@ class BusinessProfileService {
     // Auth metadata does not depend on optional profile columns and is scoped
     // to the signed-in user by Supabase Auth.
     await client.auth.updateUser(UserAttributes(data: details));
+    clearCompanyCache();
     try {
       await client.from('profiles').update(details).eq('user_id', user.id);
     } on PostgrestException catch (error) {
@@ -62,6 +63,36 @@ class BusinessProfileService {
           {'business_name': details['business_name']}).eq('user_id', user.id);
     }
   }
+
+  static Map<String, String>? _company;
+
+  /// The signed-in owner's company name and phone, for invoices and receipts.
+  /// Cached; returns empty values when signed out or offline.
+  static Future<({String name, String phone})> company(
+      SupabaseClient client) async {
+    final userId = client.auth.currentUser?.id;
+    if (_company == null || _company!['user'] != userId) {
+      try {
+        final row = await BusinessProfileService(client)
+            .load()
+            .timeout(const Duration(seconds: 8));
+        _company = {
+          'user': userId ?? '',
+          'name': '${row['business_name'] ?? ''}'.trim(),
+          'phone': '${row['phone_number'] ?? ''}'.trim(),
+        };
+      } catch (_) {
+        final metadata = client.auth.currentUser?.userMetadata ?? {};
+        return (
+          name: '${metadata['business_name'] ?? ''}'.trim(),
+          phone: '${metadata['phone_number'] ?? ''}'.trim()
+        );
+      }
+    }
+    return (name: _company!['name']!, phone: _company!['phone']!);
+  }
+
+  static void clearCompanyCache() => _company = null;
 
   static String errorMessage(Object error) {
     if (error is TimeoutException) {

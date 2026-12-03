@@ -7,7 +7,14 @@ import '../models/payment_model.dart';
 
 class BillingPdfService {
   static Future<Uint8List> generate(BillingSnapshot bill,
-      {PaymentModel? payment, DateTime? issuedAt}) async {
+      {PaymentModel? payment,
+      DateTime? issuedAt,
+      String? companyName,
+      String? companyPhone}) async {
+    final company = companyName?.trim().isNotEmpty == true
+        ? companyName!.trim()
+        : 'Bed Space Management';
+    final companyContact = companyPhone?.trim() ?? '';
     final receipt = payment != null;
     if (payment != null &&
         (payment.tenantId != bill.tenant.tenantId ||
@@ -22,7 +29,7 @@ class BillingPdfService {
         pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Regular.ttf'));
     final pdf = pw.Document(
         title: '${receipt ? 'Receipt' : 'Invoice'} $number',
-        author: 'Bed Space Management');
+        author: company);
     final accent = PdfColor.fromHex('#ff385c');
     String money(double amount) => 'AED ${amount.toStringAsFixed(2)}';
     pw.Widget row(String label, String value, {bool bold = false}) =>
@@ -41,16 +48,20 @@ class BillingPdfService {
       footer: (context) => pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           children: [
-            pw.Text('Bed Space Management',
+            pw.Text(company,
                 style:
                     const pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
             pw.Text('Page ${context.pageNumber} of ${context.pagesCount}',
                 style: const pw.TextStyle(fontSize: 9)),
           ]),
       build: (context) => [
-        pw.Text('BED SPACE MANAGEMENT',
+        pw.Text(company.toUpperCase(),
             style: pw.TextStyle(
-                fontSize: 12, color: accent, fontWeight: pw.FontWeight.bold)),
+                fontSize: 16, color: accent, fontWeight: pw.FontWeight.bold)),
+        if (companyContact.isNotEmpty)
+          pw.Text(companyContact,
+              style:
+                  const pw.TextStyle(fontSize: 10, color: PdfColors.grey600)),
         pw.SizedBox(height: 20),
         pw.Text(receipt ? 'PAYMENT RECEIPT' : 'RENT INVOICE',
             style: pw.TextStyle(fontSize: 28, fontWeight: pw.FontWeight.bold)),

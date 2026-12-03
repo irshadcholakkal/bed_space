@@ -22,7 +22,8 @@ import '../widgets/sharing_actions.dart';
 import '../widgets/tenant_history_view.dart';
 import '../widgets/add_tenant_form.dart' show bedLabel, ordinalDay;
 import '../widgets/tenant_dialogs.dart'
-    show showCheckoutDialog, showEditTenantDialog;
+    show showCheckoutDialog, showDeleteTenantDialog, showEditTenantDialog;
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const _line = Color(0xFFEDEDED);
@@ -162,7 +163,14 @@ class RentBalanceScreen extends StatelessWidget {
                         pinned: true, delegate: _TabsHeader()),
                   ],
                   body: TabBarView(children: [
-                    _rentView(context, ledger!),
+                    _rentView(
+                        context,
+                        ledger!,
+                        state.payments
+                            .where((p) =>
+                                p.tenantId == tenantId ||
+                                p.paymentId == 'booking_rent_$tenantId')
+                            .toList()),
                     history,
                   ]),
                 )
@@ -182,7 +190,8 @@ class RentBalanceScreen extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 860), child: child),
       );
 
-  Widget _rentView(BuildContext context, TenantLedger ledger) {
+  Widget _rentView(BuildContext context, TenantLedger ledger,
+      List<PaymentModel> stayPayments) {
     final tenant = ledger.tenant;
     final payments = _history(ledger);
     return RefreshIndicator(
@@ -226,6 +235,8 @@ class RentBalanceScreen extends StatelessWidget {
               _SectionTitle('Payments',
                   trailing: payments.isEmpty ? null : '${payments.length}'),
               _PaymentsCard(items: payments, tenant: tenant),
+              const SizedBox(height: 40),
+              _DeleteTenantButton(tenant: tenant, payments: stayPayments),
             ],
           ),
         ),
@@ -242,6 +253,43 @@ class RentBalanceScreen extends StatelessWidget {
 }
 
 const _page = Color(0xFFF7F7F5);
+
+/// Last item on the details page: permanently deletes the stay and clears
+/// its payments, refunds and booking from the accounts.
+class _DeleteTenantButton extends StatelessWidget {
+  final TenantModel tenant;
+  final List<PaymentModel> payments;
+  const _DeleteTenantButton({required this.tenant, required this.payments});
+
+  Future<void> _delete(BuildContext context) async {
+    final router = GoRouter.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final deleted = await showDeleteTenantDialog(
+      context,
+      tenant,
+      paymentCount: payments.length,
+      paymentTotal: payments.fold(0.0, (sum, p) => sum + p.amount),
+    );
+    if (!deleted) return;
+    router.canPop() ? router.pop() : router.go('/tenants');
+    messenger?.showSnackBar(
+        SnackBar(content: Text('${tenant.tenantName} was deleted')));
+  }
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+        onPressed: () => _delete(context),
+        icon: const Icon(CupertinoIcons.trash, size: 18),
+        label: const Text('Delete tenant'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppTheme.errorColor,
+          side: const BorderSide(color: AppTheme.errorColor),
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      );
+}
 
 /// Who the tenant is, where they stay, and one-tap ways to reach them.
 class _ProfileHeader extends StatelessWidget {

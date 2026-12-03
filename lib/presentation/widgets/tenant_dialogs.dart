@@ -1,6 +1,8 @@
 /// Tenant add, edit, check-out and delete dialogs.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -296,82 +298,176 @@ Widget _buildSettlementRow(
   );
 }
 
-void showDeleteTenantDialog(BuildContext context, TenantModel tenant) {
+/// Asks before permanently deleting a stay and everything recorded against
+/// it. The button stays locked for [_deleteWait] seconds and until "DELETE"
+/// is typed. Completes with true once the delete has been sent.
+Future<bool> showDeleteTenantDialog(
+  BuildContext context,
+  TenantModel tenant, {
+  int paymentCount = 0,
+  double paymentTotal = 0,
+}) async {
   final managementBloc = context.read<ManagementBloc>();
-  showModalBottomSheet(
+  final confirmed = await showModalBottomSheet<bool>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (context) => BlocProvider.value(
-      value: managementBloc,
+    builder: (_) => _DeleteTenantSheet(
+      tenant: tenant,
+      paymentCount: paymentCount,
+      paymentTotal: paymentTotal,
+    ),
+  );
+  if (confirmed != true || tenant.tenantId == null) return false;
+  managementBloc.add(DeleteTenant(tenant.tenantId!));
+  return true;
+}
+
+const _deleteWait = 8;
+const _deleteWord = 'DELETE';
+
+class _DeleteTenantSheet extends StatefulWidget {
+  final TenantModel tenant;
+  final int paymentCount;
+  final double paymentTotal;
+  const _DeleteTenantSheet({
+    required this.tenant,
+    required this.paymentCount,
+    required this.paymentTotal,
+  });
+
+  @override
+  State<_DeleteTenantSheet> createState() => _DeleteTenantSheetState();
+}
+
+class _DeleteTenantSheetState extends State<_DeleteTenantSheet> {
+  final _controller = TextEditingController();
+  Timer? _timer;
+  int _secondsLeft = _deleteWait;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() => _secondsLeft--);
+      if (_secondsLeft <= 0) timer.cancel();
+    });
+    _controller.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _ready =>
+      _secondsLeft <= 0 && _controller.text.trim() == _deleteWord;
+
+  @override
+  Widget build(BuildContext context) {
+    final money = NumberFormat('#,##0.##');
+    final count = widget.paymentCount;
+    final payments = count == 0
+        ? 'Any payments, refunds and the booking for this stay'
+        : '$count payment${count == 1 ? '' : 's'} '
+            '(AED ${money.format(widget.paymentTotal)}), refunds and the '
+            'booking for this stay';
+    const body = TextStyle(color: AppTheme.secondaryTextColor, fontSize: 15);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: const BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade300,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'Delete Tenant',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.errorColor,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Are you sure you want to delete ${tenant.tenantName}? This action cannot be undone, and the bed will be marked as vacant.',
-              style: const TextStyle(
-                color: AppTheme.secondaryTextColor,
-                fontSize: 16,
-              ),
-            ),
-            const SizedBox(height: 32),
-            ElevatedButton(
-              onPressed: () {
-                if (tenant.tenantId != null) {
-                  managementBloc.add(DeleteTenant(tenant.tenantId!));
-                }
-                Navigator.pop(context);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.errorColor,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+              const SizedBox(height: 24),
+              Text(
+                'Delete ${widget.tenant.tenantName}?',
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.errorColor,
                 ),
               ),
-              child: const Text('Delete Permanently'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () => Navigator.pop(context),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+              const SizedBox(height: 12),
+              const Text('This permanently removes:', style: body),
+              const SizedBox(height: 8),
+              _bullet('The tenant and this stay', body),
+              _bullet(payments, body),
+              _bullet('These amounts from your accounts and reports', body),
+              const SizedBox(height: 8),
+              const Text(
+                  'The bed will be marked vacant. This cannot be undone.',
+                  style: body),
+              const SizedBox(height: 20),
+              TextField(
+                controller: _controller,
+                autocorrect: false,
+                enableSuggestions: false,
+                textCapitalization: TextCapitalization.characters,
+                decoration: InputDecoration(
+                  labelText: 'Type $_deleteWord to confirm',
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
               ),
-              child: const Text('Cancel'),
-            ),
-            const SizedBox(height: 16),
-          ],
+              const SizedBox(height: 20),
+              ElevatedButton(
+                onPressed: _ready ? () => Navigator.pop(context, true) : null,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.errorColor,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: Text(_secondsLeft > 0
+                    ? 'Delete permanently (${_secondsLeft}s)'
+                    : 'Delete permanently'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(context, false),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  static Widget _bullet(String text, TextStyle style) => Padding(
+        padding: const EdgeInsets.only(left: 4, bottom: 4),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('•  ', style: style),
+          Expanded(child: Text(text, style: style)),
+        ]),
+      );
 }

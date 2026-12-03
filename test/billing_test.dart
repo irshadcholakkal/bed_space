@@ -74,7 +74,9 @@ void main() {
 
     await tester.tap(find.text('Payment status'));
     await tester.pumpAndSettle();
-    expect(find.text('Open WhatsApp'), findsOneWidget);
+    // The invoice PDF goes with the message; text only stays available.
+    expect(find.text('Send with PDF'), findsOneWidget);
+    expect(find.text('Text only'), findsOneWidget);
     final fields =
         tester.widgetList<TextField>(find.byType(TextField)).toList();
     expect(fields.first.controller!.text, tenant.phone);
@@ -183,6 +185,14 @@ void main() {
         payment: payment, issuedAt: DateTime(2026, 11, 8));
     expect(String.fromCharCodes(invoice.take(4)), '%PDF');
     expect(String.fromCharCodes(receipt.take(4)), '%PDF');
+    final branded = await BillingPdfService.generate(snapshot,
+        payment: payment,
+        issuedAt: DateTime(2026, 11, 8),
+        companyName: 'Palm Stays LLC',
+        companyPhone: '+971 50 000 0000');
+    expect(String.fromCharCodes(branded.take(4)), '%PDF');
+    // The document metadata names the company, not the app.
+    expect(String.fromCharCodes(branded), contains('Palm Stays LLC'));
     await expectLater(
         BillingPdfService.generate(snapshot,
             payment: PaymentModel(

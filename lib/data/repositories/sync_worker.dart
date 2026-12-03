@@ -160,6 +160,9 @@ class SyncWorker {
               .addExpense(ExpenseModel.fromJson(payload['expense']));
         }
         break;
+      case 'DELETE_BOOKING':
+        await sheetsService.deleteBooking(payload['id']);
+        break;
       case 'ADD_BUILDING':
         await sheetsService.addBuilding(BuildingModel.fromJson(payload));
         break;

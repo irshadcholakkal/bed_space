@@ -1069,6 +1069,18 @@ class GoogleSheetsService {
     }
   }
 
+  Future<void> deleteBooking(String bookingId) async {
+    await _ensureBookingsSheet();
+    final rows = await _readRange('Bookings', 'A2:O');
+    for (int i = 0; i < rows.length; i++) {
+      if (rows[i].isNotEmpty && rows[i][0] == bookingId) {
+        await _writeRange('Bookings', 'A${i + 2}:O${i + 2}',
+            [List.filled(_bookingColumns.length, '')]);
+        break;
+      }
+    }
+  }
+
   Future<void> deletePayment(String paymentId) async {
     final rows = await _readRange('Payments', 'A2:G');
     for (int i = 0; i < rows.length; i++) {

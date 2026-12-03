@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
+import '../../data/services/business_profile_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../data/models/billing_snapshot.dart';
 import '../../data/models/payment_model.dart';
@@ -20,16 +22,28 @@ import '../theme/app_theme.dart';
 import 'error_info.dart';
 import 'form_sheet.dart';
 
+/// A PDF to send with a WhatsApp message.
+typedef PdfAttachment = ({Uint8List bytes, String name});
+
 /// Review a WhatsApp message, then open WhatsApp with it (or copy it).
+/// With [attachment], the PDF is sent together with the message.
 Future<void> showWhatsAppDraft(BuildContext context,
-        {required String message, String phone = ''}) =>
+        {required String message,
+        String phone = '',
+        Future<PdfAttachment> Function()? attachment}) =>
     showFormSheet<void>(
-        context, (_) => WhatsAppDraft(message: message, phone: phone));
+        context,
+        (_) => WhatsAppDraft(
+            message: message, phone: phone, attachment: attachment));
 
 /// The WhatsApp draft sheet. Public for tests.
 class WhatsAppDraft extends StatefulWidget {
   final String message, phone;
-  const WhatsAppDraft({super.key, required this.message, this.phone = ''});
+
+  /// Builds the invoice or receipt PDF sent with the message.
+  final Future<PdfAttachment> Function()? attachment;
+  const WhatsAppDraft(
+      {super.key, required this.message, this.phone = '', this.attachment});
 
   @override
   State<WhatsAppDraft> createState() => _WhatsAppDraftState();
@@ -39,12 +53,52 @@ class _WhatsAppDraftState extends State<WhatsAppDraft> {
   late final _recipient = TextEditingController(text: widget.phone);
   late final _text = TextEditingController(text: widget.message);
   String? _error;
+  bool _busy = false;
 
   @override
   void dispose() {
     _recipient.dispose();
     _text.dispose();
     super.dispose();
+  }
+
+  /// Sends the message with the PDF attached through the share sheet, where
+  /// WhatsApp is picked. Browsers that cannot share files download the PDF
+  /// and open the chat with the message.
+  Future<void> _sendWithPdf() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final pdf = await widget.attachment!();
+      final result = await SharePlus.instance.share(ShareParams(
+          text: _text.text,
+          files: [
+            XFile.fromData(pdf.bytes,
+                mimeType: 'application/pdf', name: pdf.name)
+          ],
+          fileNameOverrides: [pdf.name],
+          downloadFallbackEnabled: true));
+      if (result.status == ShareResultStatus.unavailable) {
+        // The PDF was downloaded instead: open the chat to attach it.
+        await _open();
+        if (mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+              content: Text(
+                  '${pdf.name} downloaded. Attach it in the WhatsApp chat.')));
+        }
+      } else if (result.status == ShareResultStatus.success && mounted) {
+        Navigator.of(context).maybePop();
+      }
+    } catch (exception) {
+      if (mounted) {
+        setState(() => _error =
+            'Could not share the PDF. ${friendlyMessage(exception)}');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _open() async {
@@ -75,16 +129,24 @@ class _WhatsAppDraftState extends State<WhatsAppDraft> {
   }
 
   @override
-  Widget build(BuildContext context) => FormSheet(
+  Widget build(BuildContext context) {
+    final withPdf = widget.attachment != null;
+    return FormSheet(
         title: 'WhatsApp message',
-        subtitle: 'Check it, then send it from WhatsApp.',
+        subtitle: withPdf
+            ? 'Check it, then pick WhatsApp and the chat. The PDF is attached.'
+            : 'Check it, then send it from WhatsApp.',
         error: _error,
-        summary: 'PDFs can be attached in WhatsApp after you download or '
-            'share them.',
-        actionLabel: 'Open WhatsApp',
-        onAction: _open,
-        secondaryLabel: 'Copy message',
-        onSecondary: _copy,
+        busy: _busy,
+        busyLabel: 'Preparing PDF…',
+        summary: withPdf
+            ? 'The message is sent as the caption of the PDF.'
+            : 'PDFs can be attached in WhatsApp after you download or '
+                'share them.',
+        actionLabel: withPdf ? 'Send with PDF' : 'Open WhatsApp',
+        onAction: withPdf ? _sendWithPdf : _open,
+        secondaryLabel: withPdf ? 'Text only' : 'Copy message',
+        onSecondary: withPdf ? _open : _copy,
         children: [
           FormSection(title: 'To', children: [
             TextField(
@@ -108,8 +170,8 @@ class _WhatsAppDraftState extends State<WhatsAppDraft> {
                   alignLabelWithHint: true, hintText: 'Message'),
             ),
           ]),
-        ],
-      );
+        ]);
+  }
 }
 
 BillingSnapshot billingFromState(
@@ -135,10 +197,24 @@ Future<void> openTenantWhatsApp(BuildContext context, TenantModel tenant,
         content: Text('Tenant data is still loading. Please try again.')));
     return;
   }
+  final bill = billingFromState(
+      state, tenant, month ?? DateFormat('yyyy-MM').format(DateTime.now()));
   await showWhatsAppDraft(context,
       phone: tenant.phone,
-      message: StatusMessageService.paymentStatus(billingFromState(state,
-          tenant, month ?? DateFormat('yyyy-MM').format(DateTime.now()))));
+      message: StatusMessageService.paymentStatus(bill),
+      attachment: () => invoicePdf(bill));
+}
+
+/// The month's invoice PDF with the signed-in owner's company name.
+Future<PdfAttachment> invoicePdf(BillingSnapshot bill) async {
+  final company = SaasService.userId == null
+      ? null
+      : await BusinessProfileService.company(SaasService.client);
+  return (
+    bytes: await BillingPdfService.generate(bill,
+        companyName: company?.name, companyPhone: company?.phone),
+    name: '${bill.invoiceNumber}.pdf'
+  );
 }
 
 Future<void> openTenantSharing(BuildContext context, TenantModel tenant,
@@ -190,6 +266,38 @@ class BillingActionsScreen extends StatefulWidget {
 class _BillingActionsScreenState extends State<BillingActionsScreen> {
   late BillingSnapshot _bill = widget.bill;
   bool busy = false;
+  ({String name, String phone})? _company;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SaasService.userId != null) {
+      BusinessProfileService.company(SaasService.client).then((company) {
+        if (mounted) setState(() => _company = company);
+      });
+    }
+  }
+
+  Future<({String name, String phone})?> _companyDetails() async =>
+      _company ??
+      (SaasService.userId == null
+          ? null
+          : await BusinessProfileService.company(SaasService.client));
+
+  /// The invoice (no [payment]) or a receipt, with the company's name.
+  Future<PdfAttachment> _pdf(BillingSnapshot bill,
+      {PaymentModel? payment}) async {
+    final company = await _companyDetails();
+    final bytes = await BillingPdfService.generate(bill,
+        payment: payment,
+        companyName: company?.name,
+        companyPhone: company?.phone);
+    return (
+      bytes: bytes,
+      name:
+          '${payment == null ? bill.invoiceNumber : BillingSnapshot.receiptNumber(payment)}.pdf'
+    );
+  }
 
   void _shiftMonth(int by) {
     final next = DateTime(_bill.period.year, _bill.period.month + by);
@@ -201,9 +309,7 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
       {PaymentModel? payment, bool print = false, bool drive = false}) async {
     setState(() => busy = true);
     try {
-      final bytes = await BillingPdfService.generate(_bill, payment: payment);
-      final name =
-          '${payment == null ? _bill.invoiceNumber : BillingSnapshot.receiptNumber(payment)}.pdf';
+      final (:bytes, :name) = await _pdf(_bill, payment: payment);
       if (drive) {
         final userId = SaasService.userId;
         final token = await SheetRepository().getToken();
@@ -246,8 +352,17 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
     }
   }
 
-  void _draft(String message) =>
-      showWhatsAppDraft(context, message: message, phone: _bill.tenant.phone);
+  /// [withInvoice] attaches this month's invoice; [receiptFor] that receipt.
+  void _draft(String message,
+      {bool withInvoice = false, PaymentModel? receiptFor}) {
+    final bill = _bill;
+    showWhatsAppDraft(context,
+        message: message,
+        phone: bill.tenant.phone,
+        attachment: withInvoice || receiptFor != null
+            ? () => _pdf(bill, payment: receiptFor)
+            : null);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -281,13 +396,15 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
             'Rent reminder',
             'Asks for ${formatMoney(bill.due)}, due '
                 '${DateFormat('d MMM').format(bill.dueDate)}',
-            () => _draft(StatusMessageService.rentReminder(bill))),
+            () => _draft(StatusMessageService.rentReminder(bill),
+                withInvoice: true)),
       _Message(
           CupertinoIcons.doc_text,
           'Payment status',
           'Paid ${formatMoney(bill.paid)} of ${formatMoney(bill.rent)}'
               '${bill.due > 0 ? ' · ${formatMoney(bill.due)} left' : ''}',
-          () => _draft(StatusMessageService.paymentStatus(bill, now: now))),
+          () => _draft(StatusMessageService.paymentStatus(bill, now: now),
+              withInvoice: true)),
       if (showCheckout)
         _Message(
             CupertinoIcons.arrow_right_square,
@@ -412,6 +529,15 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
               child: Wrap(spacing: 8, runSpacing: 8, children: [
                 FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: _whatsApp),
+                    onPressed: busy
+                        ? null
+                        : () => _draft(
+                            StatusMessageService.paymentStatus(bill, now: now),
+                            withInvoice: true),
+                    icon: const Icon(CupertinoIcons.chat_bubble, size: 18),
+                    label: const Text('WhatsApp')),
+                OutlinedButton.icon(
                     onPressed: busy ? null : () => document(),
                     icon: Icon(
                         kIsWeb
@@ -449,7 +575,8 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
                 onWhatsApp: payment.paymentId == null ||
                         payment.paymentId!.isEmpty
                     ? null
-                    : () => _draft(StatusMessageService.receipt(bill, payment)),
+                    : () => _draft(StatusMessageService.receipt(bill, payment),
+                        receiptFor: payment),
                 onShare: () => document(payment: payment),
                 onPrint: () => document(payment: payment, print: true),
                 onDrive: SaasService.userId == null
