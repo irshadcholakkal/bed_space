@@ -109,21 +109,28 @@ async function digestFor(settings: Settings, today: [number, number, number]) {
   );
   let tabs = { Tenants: [], Payments: [], Bookings: [] } as Record<string, unknown[][]>;
   let googleProblem = false;
+  let googleError: string | null = null;
   if (binding?.spreadsheet_id) {
     try {
       tabs = await readWorkspace(settings.owner_id, binding);
-    } catch {
+    } catch (error) {
       // Still send membership reminders, and say why rent ones are missing.
+      // Keep the reason: "reconnect Google" alone hides server setup errors.
       googleProblem = true;
+      googleError = `${(error as Error)?.name ?? "Error"}: ${
+        String((error as Error)?.message ?? error)
+      }`.slice(0, 200);
+      console.error("push-notifications google", settings.owner_id, googleError);
     }
   }
-  return dailyDigest(workspaceReminders({
+  const digest = dailyDigest(workspaceReminders({
     tabs,
     account: await account(settings.owner_id),
     today,
     daysBefore: settings.days_before,
     googleProblem,
   }));
+  return { digest, googleError };
 }
 
 async function readWorkspace(
@@ -161,9 +168,12 @@ async function sendDue() {
       body: JSON.stringify({ last_sent_on: date }),
     });
     try {
-      const digest = await digestFor(settings, today);
+      const { digest, googleError } = await digestFor(settings, today);
       if (digest) sent += await sendTo(settings.owner_id, digest) > 0 ? 1 : 0;
-      await database(path, { method: "PATCH", body: JSON.stringify({ last_error: null }) });
+      await database(path, {
+        method: "PATCH",
+        body: JSON.stringify({ last_error: googleError }),
+      });
     } catch (error) {
       // Logged on the row; the owner still sees everything in the app.
       await database(path, {
