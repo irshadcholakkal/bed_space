@@ -10,7 +10,10 @@ class BillingPdfService {
       {PaymentModel? payment,
       DateTime? issuedAt,
       String? companyName,
-      String? companyPhone}) async {
+      String? companyPhone,
+
+      /// Who received the money (an employee's name), printed on receipts.
+      String? collectedBy}) async {
     final company = companyName?.trim().isNotEmpty == true
         ? companyName!.trim()
         : 'Bed Space Management';
@@ -28,8 +31,7 @@ class BillingPdfService {
     final font =
         pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Regular.ttf'));
     final pdf = pw.Document(
-        title: '${receipt ? 'Receipt' : 'Invoice'} $number',
-        author: company);
+        title: '${receipt ? 'Receipt' : 'Invoice'} $number', author: company);
     final accent = PdfColor.fromHex('#ff385c');
     String money(double amount) => 'AED ${amount.toStringAsFixed(2)}';
     pw.Widget row(String label, String value, {bool bold = false}) =>
@@ -89,6 +91,8 @@ class BillingPdfService {
           row('Amount received', money(payment.amount), bold: true),
           if (payment.discount > 0)
             row('Discount given', money(payment.discount)),
+          if (collectedBy?.trim().isNotEmpty == true)
+            row('Collected by', collectedBy!.trim()),
           pw.SizedBox(height: 10),
           pw.Text('Payment reference: ${payment.paymentId}'),
           pw.SizedBox(height: 24),

@@ -11,6 +11,8 @@ const employeePermissions = {
   'collect_rent': 'Collect rent',
   'payment_history': 'View payment history',
   'void_payments': 'Void payments',
+  'edit_tenants': 'Edit tenant details',
+  'expenses': 'Add and view expenses',
 };
 
 class EmployeeRequestException implements Exception {

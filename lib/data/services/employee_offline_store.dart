@@ -123,8 +123,12 @@ class EmployeeOfflineStore {
           'operation': id,
         });
         if (action == 'collect') {
-          await saveChange(workspace,
-              {...change, 'state': 'confirmed', 'receipt': result['receipt']});
+          await saveChange(workspace, {
+            ...change,
+            'state': 'confirmed',
+            'receipt': result['receipt'],
+            'collected_by': result['collected_by']
+          });
         } else {
           await removeChange(workspace, id);
         }

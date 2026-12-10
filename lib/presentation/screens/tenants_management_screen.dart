@@ -13,6 +13,7 @@ import '../../data/models/tenant_history.dart' show currentStays;
 import '../../data/models/tenant_model.dart';
 import '../blocs/management/management_bloc.dart';
 import '../theme/app_theme.dart';
+import '../widgets/employee_mark_chip.dart';
 import '../widgets/add_tenant_form.dart' show bedLabel;
 import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
@@ -724,6 +725,7 @@ class _TenantCard extends StatelessWidget {
                                   label: payment.label,
                                   color: payment.color,
                                 ),
+                              EmployeeMarkChip.tenant(tenant.tenantId),
                             ],
                           ),
                         ],

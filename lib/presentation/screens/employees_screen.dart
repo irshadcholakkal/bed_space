@@ -57,6 +57,29 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     });
   }
 
+  /// Adds or removes one permission straight from the employee's card.
+  /// Voiding payments needs payment history, as in the edit dialog.
+  Future<void> _toggle(
+      Map<String, dynamic> member, String permission, bool on) async {
+    final selected = (member['permissions'] as List).cast<String>().toSet();
+    if (on) {
+      selected.add(permission);
+      if (permission == 'void_payments') selected.add('payment_history');
+    } else {
+      selected.remove(permission);
+      if (permission == 'payment_history') selected.remove('void_payments');
+    }
+    if (selected.isEmpty) {
+      // An employee needs at least one permission; offer removal instead.
+      await _remove(member);
+      return;
+    }
+    await _run(() => EmployeeService.call('update', {
+          'id': member['id'],
+          'permissions': selected.toList(),
+        }));
+  }
+
   Future<void> _remove(Map<String, dynamic> member) async {
     final accepted = await showDialog<bool>(
       context: context,
@@ -138,36 +161,76 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
               ),
             for (final member in members)
               Card(
-                child: ListTile(
-                  title: Text('${member['email']}'),
-                  subtitle: Text([
-                    member['employee_id'] == null ? 'Pending' : 'Active',
-                    for (final key in member['permissions'] as List)
-                      employeePermissions[key],
-                  ].whereType<String>().join(' · ')),
-                  trailing: PopupMenuButton<String>(
-                    enabled: !_busy,
-                    onSelected: (choice) {
-                      switch (choice) {
-                        case 'edit':
-                          _edit(member);
-                        case 'copy':
-                          _copyLink();
-                        case 'remove':
-                          _remove(member);
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                          value: 'edit', child: Text('Edit permissions')),
-                      if (member['employee_id'] == null)
+                child: Column(children: [
+                  ListTile(
+                    title: Text(
+                        '${(data['names'] as Map?)?[member['email']] ?? member['email']}'),
+                    subtitle: Text([
+                      if ((data['names'] as Map?)?[member['email']] !=
+                              member['email'] &&
+                          (data['names'] as Map?)?[member['email']] != null)
+                        '${member['email']}',
+                      member['employee_id'] == null
+                          ? 'Invitation pending'
+                          : 'Active',
+                    ].join(' · ')),
+                    trailing: PopupMenuButton<String>(
+                      enabled: !_busy,
+                      onSelected: (choice) {
+                        switch (choice) {
+                          case 'edit':
+                            _edit(member);
+                          case 'copy':
+                            _copyLink();
+                          case 'remove':
+                            _remove(member);
+                        }
+                      },
+                      itemBuilder: (_) => [
                         const PopupMenuItem(
-                            value: 'copy', child: Text('Copy invitation link')),
-                      const PopupMenuItem(
-                          value: 'remove', child: Text('Remove access')),
-                    ],
+                            value: 'edit', child: Text('Edit permissions')),
+                        if (member['employee_id'] == null)
+                          const PopupMenuItem(
+                              value: 'copy',
+                              child: Text('Copy invitation link')),
+                        const PopupMenuItem(
+                            value: 'remove', child: Text('Remove access')),
+                      ],
+                    ),
                   ),
-                ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(spacing: 6, runSpacing: 6, children: [
+                        for (final permission in employeePermissions.entries)
+                          FilterChip(
+                            label: Text(permission.value),
+                            selected: (member['permissions'] as List)
+                                .contains(permission.key),
+                            onSelected: _busy
+                                ? null
+                                : (on) => _toggle(member, permission.key, on),
+                          ),
+                      ]),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                            foregroundColor:
+                                Theme.of(context).colorScheme.error),
+                        onPressed: _busy ? null : () => _remove(member),
+                        icon:
+                            const Icon(Icons.person_remove_outlined, size: 18),
+                        label: const Text('Remove access'),
+                      ),
+                    ),
+                  ),
+                ]),
               ),
             if (activity.isNotEmpty) ...[
               const SizedBox(height: 24),
@@ -176,7 +239,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
               for (final entry in activity)
                 ListTile(
                   title: Text(
-                      '${entry['employee_email']} · ${_activityLabel(entry)}'),
+                      '${(data['names'] as Map?)?[entry['employee_email']] ?? entry['employee_email']} · ${_activityLabel(entry)}'),
                   subtitle: Text(_activityDetails(entry)),
                 ),
             ],
@@ -199,6 +262,19 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       if (entry['action'] == 'collect') 'Payment ${entry['operation_id']}',
       if (details['payment'] != null) 'Payment ${details['payment']}',
       if (details['reason'] != null) '${details['reason']}',
+      if (entry['action'] == 'edit_tenant') ...[
+        // Show what changed: "Old name → New name".
+        if (details['original'] is Map &&
+            '${(details['original'] as Map)['name']}' != '${details['name']}')
+          '${(details['original'] as Map)['name']} → ${details['name']}',
+        if (details['original'] is Map &&
+            '${(details['original'] as Map)['phone']}' != '${details['phone']}')
+          'Phone ${(details['original'] as Map)['phone']} → ${details['phone']}',
+      ],
+      if (entry['action'] == 'add_expense' && details['type'] != null)
+        '${details['type']}'.toLowerCase(),
+      if (entry['action'] == 'add_expense' && details['description'] != null)
+        '${details['description']}',
     ].join(' · ');
   }
 
@@ -210,6 +286,8 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
         'check_in' => 'Checked in a tenant',
         'check_out' => 'Checked out a tenant',
         'assign_bed' => 'Changed a bed assignment',
+        'edit_tenant' => 'Edited tenant details',
+        'add_expense' => 'Added an expense',
         _ => 'Updated the workspace',
       };
 }

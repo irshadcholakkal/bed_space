@@ -15,6 +15,7 @@ import '../../data/models/tenant_history.dart';
 import '../../data/models/tenant_ledger.dart';
 import '../../data/models/tenant_model.dart';
 import '../theme/app_theme.dart';
+import '../widgets/employee_mark_chip.dart';
 import '../widgets/form_sheet.dart';
 import '../widgets/page_status.dart';
 import '../widgets/refresh_workspace.dart';
@@ -373,6 +374,7 @@ class _ProfileHeader extends StatelessWidget {
                               fontSize: 13,
                               color: AppTheme.secondaryTextColor)),
                   ]),
+              EmployeeMarkChip.tenant(tenant.tenantId),
             ]),
           ),
         ]),
@@ -785,10 +787,17 @@ class _PaymentRow extends StatelessWidget {
       ),
       title: Text(formatMoney(payment.amount),
           style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text([
-        'For ${forMonth == null ? payment.paymentMonth : _monthName.format(forMonth)}',
-        if (payment.discount > 0) '${formatMoney(payment.discount)} discount',
-      ].join(' · ')),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text([
+            'For ${forMonth == null ? payment.paymentMonth : _monthName.format(forMonth)}',
+            if (payment.discount > 0)
+              '${formatMoney(payment.discount)} discount',
+          ].join(' · ')),
+          EmployeeMarkChip.payment(payment.paymentId),
+        ],
+      ),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(_fullDay.format(payment.paidDate),
             style: const TextStyle(

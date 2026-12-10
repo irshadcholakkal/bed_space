@@ -14,6 +14,7 @@ import '../theme/app_theme.dart';
 import '../widgets/add_expense_form.dart';
 import '../widgets/page_status.dart';
 import '../widgets/room_edit_sheet.dart';
+import '../widgets/employee_mark_chip.dart';
 
 const _ink = AppTheme.textColor;
 const _muted = AppTheme.secondaryTextColor;
@@ -914,6 +915,7 @@ class _EntryTile extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: _muted, fontSize: 12)),
+              if (e.expense != null) EmployeeMarkChip.expense(e.expense!.id),
             ]),
           ),
           const SizedBox(width: 8),

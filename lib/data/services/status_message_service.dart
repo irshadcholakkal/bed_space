@@ -63,13 +63,15 @@ class StatusMessageService {
         '\nPlease contact management for any checkout or settlement questions.';
   }
 
-  static String receipt(BillingSnapshot bill, PaymentModel payment) =>
+  static String receipt(BillingSnapshot bill, PaymentModel payment,
+          {String? collectedBy}) =>
       'Hello ${bill.tenant.tenantName},\n\nPayment received - thank you.\n'
       'Receipt: ${BillingSnapshot.receiptNumber(payment)}\n'
       '${bill.buildingName}\n${bill.roomName}\n'
       'Rent month: ${bill.monthLabel}\n'
       'Amount received: ${money(payment.amount)}\n'
-      'Paid on: ${DateFormat('dd MMM yyyy').format(payment.paidDate)}';
+      'Paid on: ${DateFormat('dd MMM yyyy').format(payment.paidDate)}'
+      '${collectedBy?.trim().isNotEmpty == true ? '\nCollected by: ${collectedBy!.trim()}' : ''}';
 
   static String vacancy(
           {required String building,

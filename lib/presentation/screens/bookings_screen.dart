@@ -7,6 +7,7 @@ import '../../data/models/booking_model.dart';
 import '../../data/repositories/management_repository.dart';
 import '../blocs/management/management_bloc.dart';
 import '../widgets/booking_dialog.dart';
+import '../widgets/employee_mark_chip.dart';
 import '../widgets/page_status.dart';
 
 class BookingsScreen extends StatefulWidget {
@@ -179,6 +180,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(booking.tenantName,
                   style: Theme.of(context).textTheme.titleLarge),
+              EmployeeMarkChip.booking(booking.bookingId),
               const SizedBox(height: 8),
               Text(booking.phone),
               Text(

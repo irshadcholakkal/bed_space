@@ -12,6 +12,7 @@ import '../../data/models/billing_snapshot.dart';
 import '../../data/models/payment_model.dart';
 import '../../data/models/tenant_model.dart';
 import '../../data/services/billing_pdf_service.dart';
+import '../../data/services/employee_attribution.dart';
 import '../../data/services/status_message_service.dart';
 import '../blocs/management/management_bloc.dart';
 import 'package:http/http.dart' as http;
@@ -19,6 +20,7 @@ import '../../data/services/saas_service.dart';
 import '../../data/services/google_drive_service.dart';
 import '../../data/repositories/sheet_repository.dart';
 import '../theme/app_theme.dart';
+import 'employee_mark_chip.dart';
 import 'error_info.dart';
 import 'form_sheet.dart';
 
@@ -93,8 +95,8 @@ class _WhatsAppDraftState extends State<WhatsAppDraft> {
       }
     } catch (exception) {
       if (mounted) {
-        setState(() => _error =
-            'Could not share the PDF. ${friendlyMessage(exception)}');
+        setState(() =>
+            _error = 'Could not share the PDF. ${friendlyMessage(exception)}');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -288,10 +290,14 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
   Future<PdfAttachment> _pdf(BillingSnapshot bill,
       {PaymentModel? payment}) async {
     final company = await _companyDetails();
+    final collector = payment == null
+        ? null
+        : (await EmployeeAttribution.load()).payments[payment.paymentId];
     final bytes = await BillingPdfService.generate(bill,
         payment: payment,
         companyName: company?.name,
-        companyPhone: company?.phone);
+        companyPhone: company?.phone,
+        collectedBy: collector?.name);
     return (
       bytes: bytes,
       name:
@@ -572,11 +578,15 @@ class _BillingActionsScreenState extends State<BillingActionsScreen> {
                 payment: payment,
                 highlighted: payment.paymentId == selected?.paymentId,
                 busy: busy,
-                onWhatsApp: payment.paymentId == null ||
-                        payment.paymentId!.isEmpty
-                    ? null
-                    : () => _draft(StatusMessageService.receipt(bill, payment),
-                        receiptFor: payment),
+                onWhatsApp:
+                    payment.paymentId == null || payment.paymentId!.isEmpty
+                        ? null
+                        : () async => _draft(
+                            StatusMessageService.receipt(bill, payment,
+                                collectedBy: (await EmployeeAttribution.load())
+                                    .payments[payment.paymentId]
+                                    ?.name),
+                            receiptFor: payment),
                 onShare: () => document(payment: payment),
                 onPrint: () => document(payment: payment, print: true),
                 onDrive: SaasService.userId == null
@@ -672,6 +682,7 @@ class _ReceiptRow extends StatelessWidget {
             Text('+ ${formatMoney(payment.discount)} discount',
                 style: const TextStyle(
                     fontSize: 12, color: AppTheme.secondaryTextColor)),
+          EmployeeMarkChip.payment(payment.paymentId),
           Wrap(children: [
             TextButton.icon(
                 style: TextButton.styleFrom(foregroundColor: _whatsApp),

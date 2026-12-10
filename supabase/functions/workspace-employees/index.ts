@@ -9,7 +9,20 @@ const permissions = [
   "collect_rent",
   "payment_history",
   "void_payments",
+  "edit_tenants",
+  "expenses",
 ];
+/// Expense types an employee may record. Refunds stay with the owner's
+/// checkout flow, which links them to the tenant.
+const expenseTypes = [
+  "RENT",
+  "SEWA",
+  "MAINTENANCE",
+  "INTERNET",
+  "CLEANING",
+  "OTHER",
+];
+const phonePattern = /^[+\d\s().-]{6,32}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 const datePattern = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -87,7 +100,14 @@ async function googleToken(refreshToken: string, email: string) {
       clientId: required("GOOGLE_OAUTH_CLIENT_ID"),
       clientSecret: required("GOOGLE_OAUTH_CLIENT_SECRET"),
     })).access_token;
-  } catch {
+  } catch (error) {
+    // Keep the real reason in the logs; a server setup error looks the same
+    // to the employee but is not fixed by reconnecting.
+    console.error(
+      "workspace-employees google",
+      (error as Error)?.name,
+      String((error as Error)?.message ?? error).slice(0, 200),
+    );
     throw new RequestError(
       "The workspace owner needs to reconnect Google in Employees.",
       503,
@@ -114,6 +134,31 @@ async function storage(owner: string) {
     throw new RequestError("The owner needs to connect a workspace.", 409);
   }
   return binding;
+}
+
+/// Each employee's name from their own profile, keyed by invited email.
+/// Employees without a name (or not yet signed up) show as their email.
+async function employeeNames(owner: string) {
+  const members: { email: string; employee_id: string | null }[] =
+    await database(
+      query("workspace_employees", { owner_id: owner }, "&select=email,employee_id"),
+    );
+  const ids = members.map((m) => m.employee_id).filter((id): id is string =>
+    typeof id === "string" && uuid.test(id)
+  );
+  const profiles: { user_id: string; display_name: string | null }[] = ids
+      .length
+    ? await database(
+      `profiles?user_id=in.(${ids.join(",")})&select=user_id,display_name`,
+    )
+    : [];
+  const names: Record<string, string> = {};
+  for (const member of members) {
+    const name = profiles.find((p) => p.user_id === member.employee_id)
+      ?.display_name?.trim();
+    names[member.email] = name || member.email;
+  }
+  return names;
 }
 
 function sheetApi(sheet: string, token: string) {
@@ -296,6 +341,8 @@ async function workspaceData(sheet: Sheet, granted: string[]) {
   const occupancy = granted.includes("occupancy") ||
     granted.includes("bookings");
   const collect = granted.includes("collect_rent");
+  const editTenants = granted.includes("edit_tenants");
+  const expenses = granted.includes("expenses");
   const [buildings, rooms, beds, tenants] = occupancy
     ? await sheet.read(
       "Buildings!A2:B",
@@ -303,7 +350,13 @@ async function workspaceData(sheet: Sheet, granted: string[]) {
       "Beds!A2:D",
       "Tenants!A2:L",
     )
-    : [[], [], [], collect ? (await sheet.read("Tenants!A2:L"))[0] : []];
+    : [
+      ...(expenses
+        ? await sheet.read("Buildings!A2:B", "Rooms!A2:C")
+        : [[], []]),
+      [],
+      collect || editTenants ? (await sheet.read("Tenants!A2:L"))[0] : [],
+    ];
   const result: Input = {
     permissions: granted,
     buildings: rows(buildings).map(([id, name]) => ({ id, name })),
@@ -318,8 +371,22 @@ async function workspaceData(sheet: Sheet, granted: string[]) {
       id: row[0],
       name: row[1],
       ...(occupancy ? { room: row[4], bed: row[5] } : {}),
+      ...(editTenants ? { phone: row[2] ?? "" } : {}),
     })),
   };
+  if (expenses) {
+    const [expenseRows] = await sheet.read("Expenses!A2:F");
+    // Newest last in the Sheet; the latest 100 are enough for the employee.
+    result.expenses = rows(expenseRows).slice(-100).map((row) => ({
+      id: row[0],
+      room: row[1],
+      type: row[2],
+      amount: row[3],
+      date: String(row[4] ?? "").slice(0, 10),
+      description: row[5] ?? "",
+    }));
+    result.expense_types = expenseTypes;
+  }
   if (occupancy) {
     const [bookings] = await sheet.read("Bookings!A2:N");
     const reserved = rows(bookings).filter((row) => row[12] === "reserved");
@@ -433,6 +500,22 @@ Deno.serve(async (request: Request) => {
             "&select=owner_id",
           ),
         )).length > 0,
+        names: await employeeNames(user.id),
+      });
+    }
+    if (action === "attribution") {
+      // Which employee recorded each payment, booking and tenant change, for
+      // the owner's chips and receipts. Removed employees keep their email.
+      return reply({
+        names: await employeeNames(user.id),
+        activity: await database(
+          query(
+            "workspace_employee_activity",
+            { owner_id: user.id },
+            "&completed_at=not.is.null&select=operation_id,employee_email,action,details,completed_at" +
+              "&order=completed_at.desc&limit=5000",
+          ),
+        ),
       });
     }
     if (action === "connect") {
@@ -476,18 +559,22 @@ Deno.serve(async (request: Request) => {
         );
         return reply({});
       }
-      const binding = await storage(user.id);
-      const [connection] = await database(
-        own("workspace_employee_connections", {}),
-      );
-      if (
-        connection?.spreadsheet_id !== binding.spreadsheet_id ||
-        connection?.google_email !== binding.google_email
-      ) {
-        throw new RequestError(
-          "Connect Google for employee access first.",
-          409,
+      // Changing an existing employee's permissions never needs Google;
+      // only a new invitation does, since its employee will read the Sheet.
+      if (action === "invite") {
+        const binding = await storage(user.id);
+        const [connection] = await database(
+          own("workspace_employee_connections", {}),
         );
+        if (
+          connection?.spreadsheet_id !== binding.spreadsheet_id ||
+          connection?.google_email !== binding.google_email
+        ) {
+          throw new RequestError(
+            "Connect Google for employee access first.",
+            409,
+          );
+        }
       }
       const selected = input.permissions;
       if (
@@ -499,11 +586,15 @@ Deno.serve(async (request: Request) => {
         throw new RequestError("Choose at least one valid permission.");
       }
       if (action === "update") {
-        await change(
+        const updated = await change(
           own("workspace_employees", { id: String(input.id) }),
           "PATCH",
           { permissions: [...new Set(selected)] },
+          "return=representation",
         );
+        if (!updated?.length) {
+          throw new RequestError("This employee no longer has access.", 404);
+        }
       } else {
         const recipient = field(input.email, "employee email", 254)
           .toLowerCase();
@@ -609,6 +700,8 @@ Deno.serve(async (request: Request) => {
       check_in: "bookings",
       check_out: "bookings",
       assign_bed: "bookings",
+      edit_tenant: "edit_tenants",
+      add_expense: "expenses",
     };
     if (
       action !== "data" &&
@@ -633,10 +726,20 @@ Deno.serve(async (request: Request) => {
         503,
       );
     }
-    const token = await googleToken(
-      await decrypt(connection.encrypted_refresh_token, member.owner_id),
-      connection.google_email,
+    // Prefer the owner's current Google token (renewed whenever they reconnect
+    // in Settings); the copy saved when employees were enabled goes stale.
+    const saved = await decrypt(
+      connection.encrypted_refresh_token,
+      member.owner_id,
     );
+    const current = await ownerRefreshToken(member.owner_id).catch(() => null);
+    let token: string;
+    try {
+      token = await googleToken(current ?? saved, connection.google_email);
+    } catch (error) {
+      if (!current || current === saved) throw error;
+      token = await googleToken(saved, connection.google_email);
+    }
     const sheet = sheetApi(binding.spreadsheet_id, token);
     if (action === "data") {
       return reply(await workspaceData(sheet, member.permissions));
@@ -673,6 +776,12 @@ Deno.serve(async (request: Request) => {
       }, 502);
   }
 });
+
+/// A recorded payment's reference and who collected it, for the receipt.
+async function receipt(owner: string, email: string, operation: string) {
+  const names = await employeeNames(owner).catch(() => ({} as Record<string, string>));
+  return { receipt: operation, collected_by: names[email] || email };
+}
 
 async function perform(
   sheet: Sheet,
@@ -714,6 +823,9 @@ async function perform(
         "bed",
         "booking",
         "reason",
+        "room",
+        "type",
+        "description",
       ]
     ) {
       if (input[name] !== undefined) {
@@ -738,7 +850,7 @@ async function perform(
         );
       }
       if (previous.completed_at) {
-        return action === "collect" ? { receipt: operation } : {};
+        return action === "collect" ? await receipt(member.owner_id, email, operation) : {};
       }
     } else {
       await change("workspace_employee_activity", "POST", {
@@ -803,11 +915,73 @@ async function perform(
           {},
         );
       }
+    } else if (action === "edit_tenant") {
+      const tenantId = field(details.tenant, "tenant");
+      const name = field(details.name, "tenant name", 100);
+      const phone = field(details.phone, "phone number", 32);
+      if (!phonePattern.test(phone)) {
+        throw new RequestError("Enter a valid phone number.");
+      }
+      const [tenants] = await sheet.read("Tenants!A2:C");
+      const index = find(tenants, tenantId);
+      if (index < 0) {
+        throw new RequestError("This tenant could not be found.", 404);
+      }
+      const [, oldName, oldPhone] = tenants[index];
+      // Keep the values before the edit, so the owner can see what changed.
+      // A retry after a partial run keeps the first original.
+      if (!previous?.details?.original) {
+        await change(audit, "PATCH", {
+          details: {
+            ...details,
+            original: { name: oldName ?? "", phone: oldPhone ?? "" },
+          },
+        });
+      }
+      await sheet.update([{
+        range: `Tenants!B${index + 2}:C${index + 2}`,
+        values: [[name, phone]],
+      }]);
+    } else if (action === "add_expense") {
+      const amount = Number(details.amount);
+      if (
+        !Number.isFinite(amount) || amount <= 0 || amount > 1000000 ||
+        Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001
+      ) {
+        throw new RequestError(
+          "Enter a valid expense amount with up to two decimal places.",
+        );
+      }
+      const type = field(details.type, "expense type", 20).toUpperCase();
+      if (!expenseTypes.includes(type)) {
+        throw new RequestError("Choose a valid expense type.");
+      }
+      const date = validateDate(details.date, datePattern);
+      if (date > dubaiDay()) {
+        throw new RequestError("Expense date cannot be in the future.");
+      }
+      const roomId = field(details.room, "room");
+      const [rooms, expenses] = await sheet.read("Rooms!A2:A", "Expenses!A2:A");
+      if (find(rooms, roomId) < 0) {
+        throw new RequestError("This room could not be found.", 404);
+      }
+      // The request ID is the expense ID, so a retry never adds it twice.
+      if (find(expenses, operation) < 0) {
+        await sheet.append("Expenses!A:G", [
+          operation,
+          roomId,
+          type,
+          String(amount),
+          date,
+          typeof details.description === "string" ? details.description : "",
+          "",
+        ]);
+      }
     } else {
       await updateOccupancy(sheet, action, operation, details);
     }
     await change(audit, "PATCH", { completed_at: new Date().toISOString() });
-    return action === "collect" ? { receipt: operation } : {};
+    return action === "collect" ? await receipt(member.owner_id, email, operation) : {};
   } finally {
     await change(
       query("workspace_employee_write_locks", {
