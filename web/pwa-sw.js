@@ -3,8 +3,21 @@ const ROOT = new URL('./', self.location.href);
 const CACHE_PREFIX = ROOT.pathname === '/' ? 'bed-space-' : 'bed-space-app-';
 const CACHE = `${CACHE_PREFIX}__PWA_VERSION__`;
 const SHELL = new URL('index.html', ROOT).href;
+// This release's version, app version, notes and "required" flag, saved at
+// install so the app can show what it is running and what an update brings.
+const RELEASE = new URL('__bedspace_release__', ROOT).href;
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data?.type === 'GET_RELEASE' && event.ports?.[0]) {
+    event.waitUntil((async () => {
+      let release = null;
+      try {
+        const saved = await (await caches.open(CACHE)).match(RELEASE);
+        release = saved ? await saved.json() : null;
+      } catch (_) { /* Answer without details when storage is unavailable. */ }
+      event.ports[0].postMessage(release);
+    })());
+  }
 });
 
 async function isAppShell(response) {
@@ -27,7 +40,8 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const response = await fetch(new URL('pwa-precache.json', ROOT), { cache: 'no-store' });
     if (!response.ok) throw new Error('Missing release precache manifest');
-    const { version, files } = await response.json();
+    const manifest = await response.json();
+    const { version, files } = manifest;
     if (CACHE !== `${CACHE_PREFIX}${version}`) throw new Error('Release changed during installation; retry later');
     // Download and validate everything before writing the new release cache.
     // SPA hosts can return HTML with status 200 for a missing JS/WASM asset.
@@ -43,8 +57,17 @@ self.addEventListener('install', (event) => {
     }));
     const cache = await caches.open(CACHE);
     await Promise.all(entries.map(([url, asset]) => cache.put(url, asset)));
-    // Activate only after the complete new release has been cached successfully.
-    await self.skipWaiting();
+    await cache.put(RELEASE, new Response(JSON.stringify({
+      version,
+      app_version: manifest.app_version || '',
+      force: manifest.force === true,
+      notes: Array.isArray(manifest.notes) ? manifest.notes : [],
+    }), { headers: { 'Content-Type': 'application/json' } }));
+    // A first install starts straight away. An update waits until the person
+    // chooses "Update" (or the release is required), so nobody loses a form
+    // they are filling in to a sudden reload. The app applies a waiting
+    // update by itself the next time it is opened.
+    if (!self.registration.active) await self.skipWaiting();
   })());
 });
 

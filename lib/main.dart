@@ -30,6 +30,7 @@ import 'presentation/routing/app_router.dart';
 import 'presentation/routing/app_routes.dart';
 import 'presentation/widgets/page_status.dart';
 import 'presentation/widgets/sync_status_bar.dart';
+import 'presentation/widgets/app_update_gate.dart';
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
@@ -125,6 +126,9 @@ class _BedSpaceAppState extends State<BedSpaceApp> {
       theme: AppTheme.theme,
       debugShowCheckedModeBanner: false,
       routerConfig: _router,
+      // "Update available" banner and the blocking "Update required" screen.
+      builder: (context, child) =>
+          AppUpdateGate(child: child ?? const SizedBox.shrink()),
     );
   }
 }

@@ -6,7 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../data/repositories/sheet_repository.dart';
-import '../../data/services/pwa_install.dart';
+import '../../data/services/app_update.dart';
 import '../../data/services/saas_service.dart';
 import '../blocs/auth/auth_bloc.dart';
 import '../theme/app_theme.dart';
@@ -17,6 +17,7 @@ import '../widgets/push_notifications.dart';
 import '../widgets/workspace_backup_tile.dart';
 import '../widgets/workspace_data_tile.dart';
 import 'employees_screen.dart';
+import '../widgets/app_update_gate.dart';
 
 /// Account, workspace, team and app settings.
 class SettingsScreen extends StatefulWidget {
@@ -49,11 +50,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _checkForUpdate() async {
-    final result = await forcePwaUpdate();
-    if (!mounted || result == 'updating') return;
-    _say(result == 'latest'
-        ? 'You are on the latest version.'
-        : 'Could not check for updates. Check your connection and try again.');
+    final status = AppUpdate.status.value;
+    if (status.busy) return;
+    if (status.state == UpdateState.available) {
+      await AppUpdate.apply();
+      return;
+    }
+    final result = await AppUpdate.check();
+    if (!mounted) return;
+    switch (result) {
+      case UpdateCheck.available:
+        _say('A new version is ready. Tap Update to install it.');
+      case UpdateCheck.latest:
+        _say('You are on the latest version.');
+      case UpdateCheck.offline:
+        _say('You are offline. Connect to the internet to check for updates.');
+      case UpdateCheck.unavailable:
+        _say('Updates are installed automatically in this browser.');
+      case UpdateCheck.failed:
+        _say('Could not check for updates. Check your connection and try again.');
+    }
   }
 
   Future<bool> _confirm(
@@ -266,10 +282,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 if (kIsWeb)
                   _section('App', [
                     const PwaInstallTile(),
-                    ListTile(
-                      leading: const Icon(CupertinoIcons.arrow_clockwise),
-                      title: const Text('Check for updates'),
-                      onTap: _checkForUpdate,
+                    ValueListenableBuilder<AppUpdateStatus>(
+                      valueListenable: AppUpdate.status,
+                      builder: (context, status, _) {
+                        final available =
+                            status.state == UpdateState.available;
+                        final current = status.current?.label ?? '';
+                        return ListTile(
+                          leading: SpinningIcon(
+                            CupertinoIcons.arrow_clockwise,
+                            spinning: status.busy,
+                            color: available ? AppTheme.primaryColor : null,
+                          ),
+                          title: Text(switch (status.state) {
+                            UpdateState.checking => 'Checking for updates…',
+                            UpdateState.updating => 'Updating…',
+                            UpdateState.available => 'Update available',
+                            _ => 'Check for updates',
+                          }),
+                          subtitle: Text(switch (status.state) {
+                            UpdateState.updating =>
+                              'The app restarts when it is ready.',
+                            UpdateState.available => [
+                                if (status.available?.label.isNotEmpty == true)
+                                  'Version ${status.available!.label}',
+                                ...?status.available?.notes.take(1),
+                              ].join(' · ').ifEmpty('Tap to install'),
+                            _ => current.isEmpty
+                                ? 'Get the latest version of the app'
+                                : 'Version $current',
+                          }),
+                          trailing: available
+                              ? FilledButton(
+                                  onPressed: AppUpdate.apply,
+                                  child: const Text('Update'),
+                                )
+                              : null,
+                          enabled: !status.busy,
+                          onTap: _checkForUpdate,
+                        );
+                      },
                     ),
                   ]),
                 _section(null, [
@@ -392,4 +444,8 @@ class BuiltByFooter extends StatelessWidget {
           ),
         ]),
       );
+}
+
+extension on String {
+  String ifEmpty(String fallback) => isEmpty ? fallback : this;
 }

@@ -1,12 +1,72 @@
-// Only release builds contain this manifest. Keep development free of caches.
+// App updates. Only release builds contain the precache manifest, so
+// development stays free of caches.
+//
+// A new release installs in the background and then waits. The app shows
+// "Update available" (or a blocking "Update required" when the release is
+// marked force), and applies a waiting update by itself the next time it is
+// opened. States: idle, checking, available, updating, current, unavailable.
+const bedspaceUpdate = { state: 'idle', current: null, available: null };
+let bedspaceUpdateListener = null;
+let bedspaceRegistration = null;
+let bedspaceApplying = false;
+
+function bedspacePublishUpdate() {
+  try { bedspaceUpdateListener?.(JSON.stringify(bedspaceUpdate)); } catch (_) { /* App not ready. */ }
+}
+window.bedspaceUpdateState = () => JSON.stringify(bedspaceUpdate);
+window.bedspaceOnUpdate = (listener) => {
+  bedspaceUpdateListener = listener;
+  bedspacePublishUpdate();
+};
+
+/// The release a service worker holds, or null (older workers do not answer).
+function bedspaceReleaseOf(worker) {
+  if (!worker) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(null), 3000);
+    channel.port1.onmessage = (event) => { clearTimeout(timer); resolve(event.data || null); };
+    try { worker.postMessage({ type: 'GET_RELEASE' }, [channel.port2]); } catch (_) { clearTimeout(timer); resolve(null); }
+  });
+}
+
+async function bedspaceLatestRelease() {
+  try {
+    const response = await fetch(new URL('pwa-precache.json', document.baseURI), { cache: 'no-store' });
+    if (!response.ok) return null;
+    const { version, app_version: appVersion, force, notes } = await response.json();
+    return { version, app_version: appVersion || '', force: force === true, notes: Array.isArray(notes) ? notes : [] };
+  } catch (_) { return null; }
+}
+
+async function bedspaceAnnounceWaiting(registration) {
+  if (!registration.waiting || !navigator.serviceWorker.controller) return false;
+  bedspaceUpdate.available = await bedspaceReleaseOf(registration.waiting) ||
+    await bedspaceLatestRelease() || { version: '', app_version: '', force: false, notes: [] };
+  bedspaceUpdate.state = 'available';
+  bedspacePublishUpdate();
+  return true;
+}
+
+/// Resolves once [registration] has no worker installing (or after a minute).
+function bedspaceInstalled(registration) {
+  const worker = registration.installing;
+  if (!worker) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 60000);
+    worker.addEventListener('statechange', () => {
+      if (worker.state !== 'installing') { clearTimeout(timer); resolve(); }
+    });
+  });
+}
+
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  let updating = false;
   let controlled = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    // Initial installation needs no reload. Updates replace the entire running
-    // build so it cannot keep requesting assets from the previous release.
-    if (controlled && !updating) {
-      updating = true;
+    // Initial installation needs no reload. An applied update replaces the
+    // entire running build so it cannot keep requesting old assets.
+    if (controlled && !bedspaceApplying) {
+      bedspaceApplying = true;
       window.location.reload();
     }
     controlled = true;
@@ -14,10 +74,31 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
   window.addEventListener('load', async () => {
     try {
       const manifest = await fetch(new URL('pwa-precache.json', document.baseURI), { cache: 'no-store' });
-      if (!manifest.ok || !manifest.headers.get('content-type')?.includes('json')) return;
+      if (!manifest.ok || !manifest.headers.get('content-type')?.includes('json')) {
+        bedspaceUpdate.state = 'unavailable';
+        bedspacePublishUpdate();
+        return;
+      }
       await manifest.json();
       const registration = await navigator.serviceWorker.register(new URL('pwa-sw.js', document.baseURI), {
         scope: new URL('./', document.baseURI).href, updateViaCache: 'none' });
+      bedspaceRegistration = registration;
+      // Opening the app is the safest moment to update: nothing is typed yet.
+      if (registration.waiting && navigator.serviceWorker.controller) {
+        bedspaceApplying = true;
+        bedspaceUpdate.state = 'updating';
+        bedspacePublishUpdate();
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        return;
+      }
+      bedspaceUpdate.current = await bedspaceReleaseOf(navigator.serviceWorker.controller || registration.active);
+      bedspacePublishUpdate();
+      registration.addEventListener('updatefound', () => {
+        const worker = registration.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'installed') bedspaceAnnounceWaiting(registration);
+        });
+      });
       const checkUpdate = () => registration.update().catch(() => {});
       await checkUpdate();
       window.addEventListener('online', checkUpdate);
@@ -30,6 +111,52 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
     }
   });
 }
+
+/// Asks the server for a newer release. Returns available, latest, offline,
+/// unavailable or failed.
+window.bedspaceCheckForUpdate = async () => {
+  const registration = bedspaceRegistration;
+  if (!registration) return 'unavailable';
+  if (!navigator.onLine) return 'offline';
+  if (bedspaceUpdate.state === 'available') return 'available';
+  bedspaceUpdate.state = 'checking';
+  bedspacePublishUpdate();
+  try {
+    await registration.update();
+    await bedspaceInstalled(registration);
+    if (await bedspaceAnnounceWaiting(registration)) return 'available';
+    bedspaceUpdate.state = 'current';
+    bedspacePublishUpdate();
+    return 'latest';
+  } catch (_) {
+    bedspaceUpdate.state = 'idle';
+    bedspacePublishUpdate();
+    return 'failed';
+  }
+};
+
+/// Switches to the waiting release; the page reloads when it takes over.
+window.bedspaceApplyUpdate = async () => {
+  const registration = bedspaceRegistration;
+  bedspaceApplying = true;
+  bedspaceUpdate.state = 'updating';
+  bedspacePublishUpdate();
+  if (registration?.waiting) {
+    registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    // If the takeover stalls, a reload still lands on the newest release.
+    setTimeout(() => window.location.reload(), 10000);
+  } else {
+    window.location.reload();
+  }
+  return 'updating';
+};
+
+// Kept for older app code: check, and install straight away if there is one.
+window.bedspaceForceUpdate = async () => {
+  const result = await window.bedspaceCheckForUpdate();
+  if (result === 'available') return window.bedspaceApplyUpdate();
+  return result;
+};
 
 // Capture the browser's install event before Flutter starts.
 let bedspaceInstallPrompt = null;
@@ -49,22 +176,6 @@ window.bedspaceInstallApp = async () => {
   }
   return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ? 'manual_ios' : 'manual_browser';
-};
-
-window.bedspaceForceUpdate = async () => {
-  if (!navigator.onLine || !('serviceWorker' in navigator)) return 'failed';
-  try {
-    const registration = await navigator.serviceWorker.getRegistration(new URL('./', document.baseURI).href);
-    if (!registration) { window.location.reload(); return 'updating'; }
-    await registration.update();
-    if (registration.waiting) {
-      registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-      return 'updating';
-    }
-    if (registration.installing) return 'updating';
-    window.location.reload();
-    return 'updating';
-  } catch (_) { return 'failed'; }
 };
 
 // Push notifications. States: on, off, denied, install (iPhone/iPad: add to

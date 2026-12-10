@@ -1,0 +1,8 @@
+{
+  "force": false,
+  "notes": [
+    "Redesigned employee workspace with tabs, search and date pickers",
+    "Employees can edit tenant details and record expenses",
+    "Receipts show who collected the payment"
+  ]
+}
