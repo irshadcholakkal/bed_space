@@ -1,10 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/services/employee_service.dart';
+import '../../data/services/google_auth_service.dart';
 import '../../data/services/saas_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/page_status.dart';
 
+/// The owner's team: who can work in this workspace, what each person may do,
+/// and what they have done.
 class EmployeesScreen extends StatefulWidget {
   const EmployeesScreen({super.key});
 
@@ -16,12 +23,24 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
   Map<String, dynamic>? _data;
   String? _error;
   bool _busy = true;
+  bool _checking = false;
+  String? _sheetTitle;
+  String? _activityFilter;
 
   @override
   void initState() {
     super.initState();
     _run(() async {});
   }
+
+  Map<String, dynamic> get _names =>
+      Map<String, dynamic>.from(_data?['names'] as Map? ?? const {});
+
+  String _nameOf(Object? email) => '${_names['$email'] ?? email ?? ''}';
+
+  void _say(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _run(Future<void> Function() action) async {
     setState(() {
@@ -43,22 +62,70 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     }
   }
 
-  Future<void> _edit([Map<String, dynamic>? member]) async {
-    final result = await showDialog<Map<String, dynamic>>(
+  /// Confirms employees can open the spreadsheet right now.
+  Future<void> _checkAccess() async {
+    setState(() => _checking = true);
+    try {
+      final result = await EmployeeService.call('connect');
+      if (!mounted) return;
+      setState(() {
+        _data = {...?_data, ...result};
+        _sheetTitle = '${result['title'] ?? ''}'.trim();
+      });
+      _say('Employees can open your spreadsheet.');
+    } catch (error) {
+      if (!mounted) return;
+      _say(error is EmployeeRequestException
+          ? error.message
+          : 'Could not reach your spreadsheet. Try again.');
+      await _run(() async {});
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _reconnectGoogle() async {
+    try {
+      // Opens Google; the app returns here with a fresh connection.
+      await GoogleAuthService().signIn();
+    } catch (error) {
+      if (mounted) _say('$error');
+    }
+  }
+
+  Future<void> _invite() async {
+    final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _EmployeePermissionsDialog(member: member),
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _InviteSheet(),
     );
     if (result == null || !mounted) return;
+    var invited = false;
     await _run(() async {
-      await EmployeeService.call(member == null ? 'invite' : 'update', {
-        ...result,
-        if (member != null) 'id': member['id'],
-      });
+      await EmployeeService.call('invite', result);
+      invited = true;
     });
+    if (invited && mounted) await _shareInvite('${result['email']}');
+  }
+
+  Future<void> _editPermissions(Map<String, dynamic> member) async {
+    final result = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) =>
+          _InviteSheet(member: member, name: _nameOf(member['email'])),
+    );
+    if (result == null || !mounted) return;
+    await _run(() => EmployeeService.call('update', {
+          'id': member['id'],
+          'permissions': result['permissions'],
+        }));
   }
 
   /// Adds or removes one permission straight from the employee's card.
-  /// Voiding payments needs payment history, as in the edit dialog.
+  /// Voiding payments needs payment history.
   Future<void> _toggle(
       Map<String, dynamic> member, String permission, bool on) async {
     final selected = (member['permissions'] as List).cast<String>().toSet();
@@ -84,285 +151,1039 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Remove employee access?'),
-        content: Text('${member['email']} will lose access to this workspace.'),
+        icon: const Icon(Icons.person_remove_outlined,
+            color: AppTheme.errorColor),
+        title: const Text('Remove access?'),
+        content: Text(
+            '${_nameOf(member['email'])} can no longer open this workspace. '
+            'Their past activity stays in the history.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.errorColor),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove access'),
+            child: const Text('Remove'),
           ),
         ],
       ),
     );
     if (accepted != true || !mounted) return;
-    await _run(() async {
-      await EmployeeService.call('remove', {'id': member['id']});
-    });
+    await _run(() => EmployeeService.call('remove', {'id': member['id']}));
   }
 
-  Future<void> _copyLink() async {
-    final link =
-        Uri.parse(SaasService.authRedirectUrl).resolve('employee-workspaces');
-    await Clipboard.setData(ClipboardData(text: link.toString()));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Link copied. Share it with the invited employee.'),
-      ));
-    }
-  }
+  String get _inviteLink => Uri.parse(SaasService.authRedirectUrl)
+      .resolve('employee-workspaces')
+      .toString();
+
+  String _inviteMessage(String email) =>
+      'You have been invited to work in our Bedspace workspace.\n\n'
+      '1. Open $_inviteLink\n'
+      '2. Sign in with $email\n'
+      '3. Tap Join';
+
+  Future<void> _shareInvite(String email) => showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.mark_email_read_outlined,
+                    size: 36, color: AppTheme.successColor),
+                const SizedBox(height: 12),
+                Text('Invitation ready',
+                    style: Theme.of(sheet)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                Text(
+                    'Send this link to $email. They sign in with that email '
+                    'and tap Join.',
+                    style: const TextStyle(color: AppTheme.secondaryTextColor)),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.softGrey.withValues(alpha: .35),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(children: [
+                    Expanded(
+                      child: SelectableText(_inviteLink,
+                          style: const TextStyle(fontSize: 13)),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy link',
+                      icon: const Icon(Icons.copy, size: 18),
+                      onPressed: () async {
+                        await Clipboard.setData(
+                            ClipboardData(text: _inviteMessage(email)));
+                        if (sheet.mounted) Navigator.pop(sheet);
+                        if (mounted) _say('Invitation copied.');
+                      },
+                    ),
+                  ]),
+                ),
+                const SizedBox(height: 16),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  FilledButton.icon(
+                    onPressed: () => launchUrl(
+                        Uri.parse('https://wa.me/?text='
+                            '${Uri.encodeComponent(_inviteMessage(email))}'),
+                        mode: LaunchMode.externalApplication),
+                    icon: const Icon(Icons.chat_outlined, size: 18),
+                    label: const Text('WhatsApp'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => launchUrl(Uri(
+                      scheme: 'mailto',
+                      path: email,
+                      query:
+                          'subject=${Uri.encodeComponent('Bedspace invitation')}'
+                          '&body=${Uri.encodeComponent(_inviteMessage(email))}',
+                    )),
+                    icon: const Icon(Icons.email_outlined, size: 18),
+                    label: const Text('Email'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(sheet),
+                    child: const Text('Done'),
+                  ),
+                ]),
+              ],
+            ),
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
-    final data = _data ?? const <String, dynamic>{};
-    final members = EmployeeService.rows(data, 'members');
-    final activity = EmployeeService.rows(data, 'activity')
-        .where((entry) => entry['completed_at'] != null);
+    final data = _data;
+    final members = EmployeeService.rows(data ?? const {}, 'members')
+      ..sort((a, b) => _nameOf(a['email'])
+          .toLowerCase()
+          .compareTo(_nameOf(b['email']).toLowerCase()));
+    final pending = members.where((m) => m['employee_id'] == null).length;
+    final canInvite = data != null && data['access'] != 'no_sheet';
     return Scaffold(
-      appBar: AppBar(title: const Text('Employees')),
-      body: RefreshIndicator(
-        onRefresh: () => _busy ? Future.value() : _run(() async {}),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(24),
-          children: [
-            if (_busy) const LinearProgressIndicator(),
-            if (_error != null) Text(_error!),
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed:
-                      _busy || data['connected'] != true ? null : () => _edit(),
-                  icon: const Icon(Icons.person_add_outlined),
-                  label: const Text('Invite employee'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _run(EmployeeService.connect),
-                  child: Text(data['connected'] == true
-                      ? 'Reconnect Google'
-                      : 'Connect Google for employees'),
-                ),
-                TextButton(
-                  onPressed: () => context.push('/employee-workspaces'),
-                  child: const Text('Employee workspaces'),
-                ),
-              ],
+      appBar: AppBar(
+        title: const Text('Team'),
+        actions: [
+          TextButton.icon(
+            onPressed: () => context.push('/employee-workspaces'),
+            icon: const Icon(Icons.work_outline, size: 18),
+            label: const Text('Where I work'),
+          ),
+        ],
+      ),
+      floatingActionButton: data == null
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: _busy || !canInvite ? null : _invite,
+              icon: const Icon(Icons.person_add_alt_1),
+              label: const Text('Invite'),
             ),
-            if (data['connected'] != true && !_busy)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: Text(
-                    'Connect your Google account so employees can work from your private spreadsheet.'),
+      body: data == null
+          ? (_busy
+              ? const SkeletonList(header: false, items: 4)
+              : PageError(
+                  error: _error ?? 'Employee access is unavailable.',
+                  onRetry: () => _run(() async {})))
+          : RefreshIndicator(
+              onRefresh: () => _busy ? Future.value() : _run(() async {}),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 860),
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                    children: [
+                      SizedBox(
+                        height: 3,
+                        child: _busy
+                            ? const LinearProgressIndicator(minHeight: 3)
+                            : null,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                          'Invite staff to collect rent, manage bookings and more. '
+                          'They work in your spreadsheet through Bedspace and only '
+                          'see what you allow.',
+                          style: const TextStyle(
+                              color: AppTheme.secondaryTextColor)),
+                      const SizedBox(height: 16),
+                      if (_error != null)
+                        _Notice(
+                          icon: Icons.error_outline,
+                          color: AppTheme.errorColor,
+                          title: _error!,
+                        ),
+                      _AccessCard(
+                        data: data,
+                        title: _sheetTitle,
+                        checking: _checking,
+                        onCheck: _checking ? null : _checkAccess,
+                        onReconnect: _reconnectGoogle,
+                      ),
+                      const SizedBox(height: 24),
+                      Row(children: [
+                        Expanded(
+                          child: Text('People',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700)),
+                        ),
+                        if (members.isNotEmpty)
+                          Text(
+                              '${members.length - pending} active'
+                              '${pending > 0 ? ' · $pending invited' : ''}',
+                              style: const TextStyle(
+                                  color: AppTheme.secondaryTextColor)),
+                      ]),
+                      const SizedBox(height: 8),
+                      if (members.isEmpty)
+                        _EmptyTeam(
+                            onInvite: _busy || !canInvite ? null : _invite),
+                      for (final member in members)
+                        _MemberCard(
+                          member: member,
+                          name: _nameOf(member['email']),
+                          busy: _busy,
+                          onToggle: (permission, on) =>
+                              _toggle(member, permission, on),
+                          onEdit: () => _editPermissions(member),
+                          onShare: () => _shareInvite('${member['email']}'),
+                          onRemove: () => _remove(member),
+                        ),
+                      const SizedBox(height: 24),
+                      _Activity(
+                        entries: EmployeeService.rows(data, 'activity')
+                            .where((e) => e['completed_at'] != null)
+                            .toList(),
+                        nameOf: _nameOf,
+                        filter: _activityFilter,
+                        onFilter: (email) =>
+                            setState(() => _activityFilter = email),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            for (final member in members)
-              Card(
-                child: Column(children: [
-                  ListTile(
-                    title: Text(
-                        '${(data['names'] as Map?)?[member['email']] ?? member['email']}'),
-                    subtitle: Text([
-                      if ((data['names'] as Map?)?[member['email']] !=
-                              member['email'] &&
-                          (data['names'] as Map?)?[member['email']] != null)
-                        '${member['email']}',
-                      member['employee_id'] == null
-                          ? 'Invitation pending'
-                          : 'Active',
-                    ].join(' · ')),
-                    trailing: PopupMenuButton<String>(
-                      enabled: !_busy,
-                      onSelected: (choice) {
-                        switch (choice) {
-                          case 'edit':
-                            _edit(member);
-                          case 'copy':
-                            _copyLink();
-                          case 'remove':
-                            _remove(member);
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        const PopupMenuItem(
-                            value: 'edit', child: Text('Edit permissions')),
-                        if (member['employee_id'] == null)
-                          const PopupMenuItem(
-                              value: 'copy',
-                              child: Text('Copy invitation link')),
-                        const PopupMenuItem(
-                            value: 'remove', child: Text('Remove access')),
+            ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+/// Which spreadsheet employees work in, and whether they can reach it.
+class _AccessCard extends StatelessWidget {
+  final Map<String, dynamic> data;
+  final String? title;
+  final bool checking;
+  final VoidCallback? onCheck;
+  final VoidCallback onReconnect;
+  const _AccessCard({
+    required this.data,
+    required this.title,
+    required this.checking,
+    required this.onCheck,
+    required this.onReconnect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final access =
+        '${data['access'] ?? (data['connected'] == true ? 'ready' : 'reconnect')}';
+    final sheet = data['sheet'] as Map?;
+    final (icon, color, heading, body) = switch (access) {
+      'ready' => (
+          Icons.verified_outlined,
+          AppTheme.successColor,
+          'Employees can open your spreadsheet',
+          'Everyone you invite works in your current spreadsheet. '
+              'If you switch spreadsheets, they follow automatically.',
+        ),
+      'no_sheet' => (
+          Icons.table_chart_outlined,
+          AppTheme.warningColor,
+          'Set up your spreadsheet first',
+          'Create or connect your workspace spreadsheet, then invite your team.',
+        ),
+      _ => (
+          Icons.link_off,
+          AppTheme.warningColor,
+          'Reconnect Google to give employees access',
+          'Your Google connection has expired, so employees cannot open your '
+              'spreadsheet. Sign in with Google again to fix it.',
+        ),
+    };
+    final sheetId = '${sheet?['spreadsheet_id'] ?? ''}';
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: color.withValues(alpha: .35)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              CircleAvatar(
+                backgroundColor: color.withValues(alpha: .12),
+                child: Icon(icon, color: color),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(heading,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 15)),
+                    const SizedBox(height: 4),
+                    Text(body,
+                        style: const TextStyle(
+                            color: AppTheme.secondaryTextColor)),
+                  ],
+                ),
+              ),
+            ]),
+            if (sheetId.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppTheme.softGrey.withValues(alpha: .3),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(children: [
+                  const Icon(Icons.grid_on,
+                      size: 18, color: AppTheme.successColor),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                            title?.isNotEmpty == true
+                                ? title!
+                                : 'Workspace spreadsheet',
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w600)),
+                        Text('${sheet?['google_email'] ?? ''}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.secondaryTextColor)),
                       ],
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Wrap(spacing: 6, runSpacing: 6, children: [
-                        for (final permission in employeePermissions.entries)
-                          FilterChip(
-                            label: Text(permission.value),
-                            selected: (member['permissions'] as List)
-                                .contains(permission.key),
-                            onSelected: _busy
-                                ? null
-                                : (on) => _toggle(member, permission.key, on),
-                          ),
-                      ]),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton.icon(
-                        style: TextButton.styleFrom(
-                            foregroundColor:
-                                Theme.of(context).colorScheme.error),
-                        onPressed: _busy ? null : () => _remove(member),
-                        icon:
-                            const Icon(Icons.person_remove_outlined, size: 18),
-                        label: const Text('Remove access'),
-                      ),
-                    ),
+                  IconButton(
+                    tooltip: 'Open in Google Sheets',
+                    icon: const Icon(Icons.open_in_new, size: 18),
+                    onPressed: () => launchUrl(
+                        Uri.https(
+                            'docs.google.com', '/spreadsheets/d/$sheetId/edit'),
+                        mode: LaunchMode.externalApplication),
                   ),
                 ]),
               ),
-            if (activity.isNotEmpty) ...[
-              const SizedBox(height: 24),
-              Text('Recent activity',
-                  style: Theme.of(context).textTheme.titleLarge),
-              for (final entry in activity)
-                ListTile(
-                  title: Text(
-                      '${(data['names'] as Map?)?[entry['employee_email']] ?? entry['employee_email']} · ${_activityLabel(entry)}'),
-                  subtitle: Text(_activityDetails(entry)),
+            ],
+            if (access != 'no_sheet') ...[
+              const SizedBox(height: 12),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                if (access != 'ready')
+                  FilledButton.icon(
+                    onPressed: onReconnect,
+                    icon: const Icon(Icons.login, size: 18),
+                    label: const Text('Reconnect Google'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: onCheck,
+                  icon: checking
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.fact_check_outlined, size: 18),
+                  label: Text(checking ? 'Checking…' : 'Test employee access'),
                 ),
+              ]),
             ],
           ],
         ),
       ),
     );
   }
+}
 
-  String _activityDetails(Map<String, dynamic> entry) {
-    final details = entry['details'] as Map;
-    final date = DateTime.parse(entry['completed_at'] as String)
-        .toUtc()
-        .add(const Duration(hours: 4))
-        .toIso8601String()
-        .substring(0, 10);
-    return [
-      date,
-      if (details['amount'] != null) 'AED ${details['amount']}',
-      if (entry['action'] == 'collect') 'Payment ${entry['operation_id']}',
-      if (details['payment'] != null) 'Payment ${details['payment']}',
-      if (details['reason'] != null) '${details['reason']}',
-      if (entry['action'] == 'edit_tenant') ...[
-        // Show what changed: "Old name → New name".
-        if (details['original'] is Map &&
-            '${(details['original'] as Map)['name']}' != '${details['name']}')
-          '${(details['original'] as Map)['name']} → ${details['name']}',
-        if (details['original'] is Map &&
-            '${(details['original'] as Map)['phone']}' != '${details['phone']}')
-          'Phone ${(details['original'] as Map)['phone']} → ${details['phone']}',
+class _MemberCard extends StatelessWidget {
+  final Map<String, dynamic> member;
+  final String name;
+  final bool busy;
+  final void Function(String permission, bool on) onToggle;
+  final VoidCallback onEdit, onShare, onRemove;
+  const _MemberCard({
+    required this.member,
+    required this.name,
+    required this.busy,
+    required this.onToggle,
+    required this.onEdit,
+    required this.onShare,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final email = '${member['email']}';
+    final pending = member['employee_id'] == null;
+    final granted = (member['permissions'] as List? ?? const []).cast<String>();
+    final role = _roleFor(granted.toSet());
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              _Avatar(name),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 15)),
+                    if (name != email)
+                      Text(email,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 13,
+                              color: AppTheme.secondaryTextColor)),
+                    const SizedBox(height: 4),
+                    Wrap(spacing: 6, runSpacing: 4, children: [
+                      _Pill(
+                        pending ? 'Invitation sent' : 'Active',
+                        color: pending
+                            ? AppTheme.warningColor
+                            : AppTheme.successColor,
+                        icon: pending ? Icons.schedule : Icons.check_circle,
+                      ),
+                      _Pill(role?.name ?? 'Custom access',
+                          color: AppTheme.secondaryColor,
+                          icon: role?.icon ?? Icons.tune),
+                    ]),
+                  ],
+                ),
+              ),
+              PopupMenuButton<String>(
+                enabled: !busy,
+                tooltip: 'More',
+                onSelected: (choice) => switch (choice) {
+                  'edit' => onEdit(),
+                  'share' => onShare(),
+                  _ => onRemove(),
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'edit',
+                    child: ListTile(
+                        leading: Icon(Icons.tune), title: Text('Change role')),
+                  ),
+                  if (pending)
+                    const PopupMenuItem(
+                      value: 'share',
+                      child: ListTile(
+                          leading: Icon(Icons.send_outlined),
+                          title: Text('Send invitation again')),
+                    ),
+                  const PopupMenuItem(
+                    value: 'remove',
+                    child: ListTile(
+                        leading: Icon(Icons.person_remove_outlined,
+                            color: AppTheme.errorColor),
+                        title: Text('Remove access',
+                            style: TextStyle(color: AppTheme.errorColor))),
+                  ),
+                ],
+              ),
+            ]),
+            const SizedBox(height: 12),
+            const Text('Can',
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.secondaryTextColor)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final permission in employeePermissions.entries)
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: granted.contains(permission.key)
+                      ? null
+                      : Icon(_permissionIcon(permission.key), size: 16),
+                  label: Text(permission.value),
+                  selected: granted.contains(permission.key),
+                  onSelected:
+                      busy ? null : (on) => onToggle(permission.key, on),
+                ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyTeam extends StatelessWidget {
+  final VoidCallback? onInvite;
+  const _EmptyTeam({required this.onInvite});
+
+  @override
+  Widget build(BuildContext context) => Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(children: [
+            const Icon(Icons.groups_outlined,
+                size: 48, color: AppTheme.secondaryTextColor),
+            const SizedBox(height: 12),
+            const Text('No one on your team yet',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            const SizedBox(height: 4),
+            const Text(
+                'Invite a caretaker, rent collector or manager. You choose '
+                'exactly what they can do.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppTheme.secondaryTextColor)),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onInvite,
+              icon: const Icon(Icons.person_add_alt_1, size: 18),
+              label: const Text('Invite your first employee'),
+            ),
+          ]),
+        ),
+      );
+}
+
+/// Recent employee actions, grouped by day, with a filter per person.
+class _Activity extends StatelessWidget {
+  final List<Map<String, dynamic>> entries;
+  final String Function(Object?) nameOf;
+  final String? filter;
+  final ValueChanged<String?> onFilter;
+  const _Activity({
+    required this.entries,
+    required this.nameOf,
+    required this.filter,
+    required this.onFilter,
+  });
+
+  static DateTime _localTime(Map<String, dynamic> entry) =>
+      DateTime.parse('${entry['completed_at']}').toLocal();
+
+  @override
+  Widget build(BuildContext context) {
+    final people = {for (final e in entries) '${e['employee_email']}'};
+    final shown = entries
+        .where((e) => filter == null || e['employee_email'] == filter)
+        .toList();
+    final days = <String, List<Map<String, dynamic>>>{};
+    for (final entry in shown) {
+      final day = DateFormat('yyyy-MM-dd').format(_localTime(entry));
+      days.putIfAbsent(day, () => []).add(entry);
+    }
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final yesterday = DateFormat('yyyy-MM-dd')
+        .format(DateTime.now().subtract(const Duration(days: 1)));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Recent activity',
+            style: Theme.of(context)
+                .textTheme
+                .titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8),
+        if (people.length > 1)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              ChoiceChip(
+                label: const Text('Everyone'),
+                selected: filter == null,
+                onSelected: (_) => onFilter(null),
+              ),
+              for (final email in people) ...[
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text(nameOf(email)),
+                  selected: filter == email,
+                  onSelected: (_) => onFilter(email),
+                ),
+              ],
+            ]),
+          ),
+        if (shown.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Text('Nothing yet. Actions your team takes appear here.',
+                style: TextStyle(color: AppTheme.secondaryTextColor)),
+          ),
+        for (final day in days.entries) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
+            child: Text(
+                day.key == today
+                    ? 'Today'
+                    : day.key == yesterday
+                        ? 'Yesterday'
+                        : DateFormat('EEEE, d MMM')
+                            .format(DateTime.parse(day.key)),
+                style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.secondaryTextColor)),
+          ),
+          Card(
+            margin: EdgeInsets.zero,
+            child: Column(children: [
+              for (final entry in day.value)
+                ListTile(
+                  leading: CircleAvatar(
+                    radius: 18,
+                    backgroundColor:
+                        _actionColor(entry['action']).withValues(alpha: .12),
+                    child: Icon(_actionIcon(entry['action']),
+                        size: 18, color: _actionColor(entry['action'])),
+                  ),
+                  title: Text.rich(TextSpan(children: [
+                    TextSpan(
+                        text: nameOf(entry['employee_email']),
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    TextSpan(text: ' ${_actionLabel(entry)}'),
+                  ])),
+                  subtitle: _details(entry).isEmpty
+                      ? null
+                      : Text(_details(entry),
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                  trailing: Text(DateFormat('h:mm a').format(_localTime(entry)),
+                      style: const TextStyle(
+                          fontSize: 12, color: AppTheme.secondaryTextColor)),
+                ),
+            ]),
+          ),
+        ],
       ],
-      if (entry['action'] == 'add_expense' && details['type'] != null)
-        '${details['type']}'.toLowerCase(),
-      if (entry['action'] == 'add_expense' && details['description'] != null)
-        '${details['description']}',
-    ].join(' · ');
+    );
   }
 
-  String _activityLabel(Map<String, dynamic> entry) =>
+  static String _actionLabel(Map<String, dynamic> entry) =>
       switch (entry['action']) {
-        'collect' => 'Recorded rent',
-        'void_payment' => 'Voided payment',
-        'book' => 'Created a booking',
-        'check_in' => 'Checked in a tenant',
-        'check_out' => 'Checked out a tenant',
-        'assign_bed' => 'Changed a bed assignment',
-        'edit_tenant' => 'Edited tenant details',
-        'add_expense' => 'Added an expense',
-        _ => 'Updated the workspace',
+        'collect' => 'collected rent',
+        'void_payment' => 'voided a payment',
+        'book' => 'made a booking',
+        'check_in' => 'checked in a tenant',
+        'check_out' => 'checked out a tenant',
+        'assign_bed' => 'moved a tenant to another bed',
+        'edit_tenant' => 'edited tenant details',
+        'add_expense' => 'added an expense',
+        _ => 'updated the workspace',
+      };
+
+  static String _details(Map<String, dynamic> entry) {
+    final details = Map<String, dynamic>.from(entry['details'] as Map? ?? {});
+    final original = details['original'] is Map
+        ? Map<String, dynamic>.from(details['original'] as Map)
+        : const <String, dynamic>{};
+    String money(Object? value) =>
+        'AED ${NumberFormat('#,##0.##').format(num.tryParse('$value') ?? 0)}';
+    return switch (entry['action']) {
+      'collect' => [
+          money(details['amount']),
+          if (details['month'] != null) 'for ${details['month']}',
+        ].join(' '),
+      'void_payment' => [
+          if (original['amount'] != null) money(original['amount']),
+          if (details['reason'] != null) '“${details['reason']}”',
+        ].join(' · '),
+      'book' => [
+          if (details['name'] != null) '${details['name']}',
+          if (details['date'] != null) 'moving in ${details['date']}',
+        ].join(' · '),
+      'edit_tenant' => [
+          if (original['name'] != null && original['name'] != details['name'])
+            '${original['name']} → ${details['name']}',
+          if (original['phone'] != null &&
+              original['phone'] != details['phone'])
+            'Phone ${original['phone']} → ${details['phone']}',
+        ].join(' · '),
+      'add_expense' => [
+          money(details['amount']),
+          if (details['type'] != null) '${details['type']}'.toLowerCase(),
+          if (details['description'] != null) '${details['description']}',
+        ].join(' · '),
+      'check_out' when details['date'] != null => 'on ${details['date']}',
+      _ => '',
+    };
+  }
+
+  static IconData _actionIcon(Object? action) => switch (action) {
+        'collect' => Icons.payments_outlined,
+        'void_payment' => Icons.block,
+        'book' => Icons.event_available_outlined,
+        'check_in' => Icons.login,
+        'check_out' => Icons.logout,
+        'assign_bed' => Icons.swap_horiz,
+        'edit_tenant' => Icons.edit_outlined,
+        'add_expense' => Icons.receipt_long_outlined,
+        _ => Icons.history,
+      };
+
+  static Color _actionColor(Object? action) => switch (action) {
+        'collect' => AppTheme.successColor,
+        'void_payment' => AppTheme.errorColor,
+        'add_expense' => AppTheme.primaryColor,
+        _ => AppTheme.secondaryColor,
       };
 }
 
-class _EmployeePermissionsDialog extends StatefulWidget {
-  final Map<String, dynamic>? member;
-  const _EmployeePermissionsDialog({this.member});
+// ---------------------------------------------------------------------------
+// Roles and the invite / change-role sheet
 
-  @override
-  State<_EmployeePermissionsDialog> createState() =>
-      _EmployeePermissionsDialogState();
+/// A ready-made set of permissions, so most invites are two taps.
+class _Role {
+  final String name, description;
+  final IconData icon;
+  final Set<String> permissions;
+  const _Role(this.name, this.description, this.icon, this.permissions);
 }
 
-class _EmployeePermissionsDialogState
-    extends State<_EmployeePermissionsDialog> {
-  late final _selected =
-      (widget.member?['permissions'] as List? ?? ['occupancy'])
-          .cast<String>()
-          .toSet();
-  String _email = '';
+const _roles = [
+  _Role('Viewer', 'Sees rooms, beds and who lives where.',
+      Icons.visibility_outlined, {'occupancy'}),
+  _Role('Rent collector', 'Collects rent and sees payment history.',
+      Icons.payments_outlined, {'collect_rent', 'payment_history'}),
+  _Role('Front desk', 'Bookings, check-ins, check-outs and tenant details.',
+      Icons.badge_outlined, {'occupancy', 'bookings', 'edit_tenants'}),
+  _Role('Manager', 'Everything above plus expenses and voiding payments.',
+      Icons.admin_panel_settings_outlined, {
+    'occupancy',
+    'bookings',
+    'collect_rent',
+    'payment_history',
+    'void_payments',
+    'edit_tenants',
+    'expenses',
+  }),
+];
+
+_Role? _roleFor(Set<String> granted) {
+  for (final role in _roles) {
+    if (role.permissions.length == granted.length &&
+        role.permissions.containsAll(granted)) {
+      return role;
+    }
+  }
+  return null;
+}
+
+IconData _permissionIcon(String key) => switch (key) {
+      'occupancy' => Icons.bed_outlined,
+      'bookings' => Icons.event_available_outlined,
+      'collect_rent' => Icons.payments_outlined,
+      'payment_history' => Icons.history,
+      'void_payments' => Icons.block,
+      'edit_tenants' => Icons.edit_outlined,
+      'expenses' => Icons.receipt_long_outlined,
+      _ => Icons.check,
+    };
+
+class _InviteSheet extends StatefulWidget {
+  /// Null for a new invitation; otherwise the employee whose role changes.
+  final Map<String, dynamic>? member;
+  final String? name;
+  const _InviteSheet({this.member, this.name});
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text(
-            widget.member == null ? 'Invite employee' : 'Edit permissions'),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.member == null)
-                  TextField(
-                    keyboardType: TextInputType.emailAddress,
-                    decoration:
-                        const InputDecoration(labelText: 'Email address'),
-                    onChanged: (value) => setState(() => _email = value.trim()),
+  State<_InviteSheet> createState() => _InviteSheetState();
+}
+
+class _InviteSheetState extends State<_InviteSheet> {
+  final _email = TextEditingController();
+  late Set<String> _selected = {
+    ...(widget.member?['permissions'] as List? ??
+            _roles[1].permissions.toList())
+        .cast<String>()
+  };
+  late bool _custom = _roleFor(_selected) == null;
+
+  bool get _validEmail =>
+      RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(_email.text.trim());
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  void _toggle(String key, bool on) => setState(() {
+        if (on) {
+          _selected.add(key);
+          if (key == 'void_payments') _selected.add('payment_history');
+        } else {
+          _selected.remove(key);
+          if (key == 'payment_history') _selected.remove('void_payments');
+        }
+      });
+
+  @override
+  Widget build(BuildContext context) {
+    final inviting = widget.member == null;
+    final role = _roleFor(_selected);
+    final ready = _selected.isNotEmpty && (!inviting || _validEmail);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .88),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            children: [
+              Text(inviting ? 'Invite employee' : 'Change role',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+              if (!inviting)
+                Text(widget.name ?? '',
+                    style: const TextStyle(color: AppTheme.secondaryTextColor)),
+              const SizedBox(height: 16),
+              if (inviting) ...[
+                TextField(
+                  controller: _email,
+                  autofocus: true,
+                  keyboardType: TextInputType.emailAddress,
+                  autofillHints: const [AutofillHints.email],
+                  decoration: InputDecoration(
+                    labelText: 'Employee email',
+                    hintText: 'name@example.com',
+                    helperText:
+                        'They sign in to Bedspace with this email to join.',
+                    prefixIcon: const Icon(Icons.alternate_email),
+                    border: const OutlineInputBorder(),
+                    errorText: _email.text.trim().isNotEmpty && !_validEmail
+                        ? 'Enter a valid email address'
+                        : null,
                   ),
-                for (final permission in employeePermissions.entries)
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(permission.value),
-                    value: _selected.contains(permission.key),
-                    onChanged: (value) => setState(() {
-                      if (value == true) {
-                        _selected.add(permission.key);
-                        if (permission.key == 'void_payments') {
-                          _selected.add('payment_history');
-                        }
-                      } else {
-                        _selected.remove(permission.key);
-                        if (permission.key == 'payment_history') {
-                          _selected.remove('void_payments');
-                        }
-                      }
-                    }),
-                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 20),
               ],
-            ),
+              const Text('Role', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              for (final option in _roles)
+                _RoleTile(
+                  role: option,
+                  selected: !_custom && role == option,
+                  onTap: () => setState(() {
+                    _custom = false;
+                    _selected = {...option.permissions};
+                  }),
+                ),
+              _RoleTile(
+                role: const _Role(
+                    'Custom', 'Pick exactly what they can do.', Icons.tune, {}),
+                selected: _custom || role == null,
+                onTap: () => setState(() => _custom = true),
+              ),
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 200),
+                crossFadeState: _custom || role == null
+                    ? CrossFadeState.showSecond
+                    : CrossFadeState.showFirst,
+                firstChild: const SizedBox(width: double.infinity),
+                secondChild: Column(children: [
+                  for (final permission in employeePermissions.entries)
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.only(left: 8),
+                      secondary: Icon(_permissionIcon(permission.key)),
+                      title: Text(permission.value),
+                      subtitle: permission.key == 'void_payments'
+                          ? const Text('Also needs payment history')
+                          : null,
+                      value: _selected.contains(permission.key),
+                      onChanged: (on) => _toggle(permission.key, on == true),
+                    ),
+                ]),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14)),
+                  onPressed: ready
+                      ? () => Navigator.pop(context, {
+                            if (inviting)
+                              'email': _email.text.trim().toLowerCase(),
+                            'permissions': _selected.toList(),
+                          })
+                      : null,
+                  child: Text(inviting ? 'Send invitation' : 'Save role'),
+                ),
+              ),
+            ],
           ),
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel')),
-          FilledButton(
-            onPressed: _selected.isEmpty ||
-                    (widget.member == null && !_email.contains('@'))
-                ? null
-                : () => Navigator.pop(context, {
-                      'email': _email,
-                      'permissions': _selected.toList(),
-                    }),
-            child: Text(widget.member == null ? 'Create invitation' : 'Save'),
+      ),
+    );
+  }
+}
+
+class _RoleTile extends StatelessWidget {
+  final _Role role;
+  final bool selected;
+  final VoidCallback onTap;
+  const _RoleTile(
+      {required this.role, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? AppTheme.primaryColor : AppTheme.softGrey;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected
+            ? AppTheme.primaryColor.withValues(alpha: .06)
+            : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: color, width: selected ? 1.5 : 1),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(children: [
+              Icon(role.icon,
+                  color: selected
+                      ? AppTheme.primaryColor
+                      : AppTheme.secondaryTextColor),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(role.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text(role.description,
+                        style: const TextStyle(
+                            fontSize: 13, color: AppTheme.secondaryTextColor)),
+                  ],
+                ),
+              ),
+              Icon(
+                  selected
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  color: selected
+                      ? AppTheme.primaryColor
+                      : AppTheme.secondaryTextColor),
+            ]),
           ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+class _Avatar extends StatelessWidget {
+  final String name;
+  const _Avatar(this.name);
+
+  @override
+  Widget build(BuildContext context) {
+    final letters = name
+        .split(RegExp(r'[\s@._-]+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part[0].toUpperCase())
+        .join();
+    return CircleAvatar(
+      radius: 22,
+      backgroundColor: AppTheme.primaryColor.withValues(alpha: .1),
+      child: Text(letters.isEmpty ? '?' : letters,
+          style: const TextStyle(
+              color: AppTheme.primaryColor, fontWeight: FontWeight.w700)),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  final String text;
+  final Color color;
+  final IconData icon;
+  const _Pill(this.text, {required this.color, required this.icon});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .1),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Text(text,
+              style: TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+        ]),
+      );
+}
+
+class _Notice extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title;
+  const _Notice({required this.icon, required this.color, required this.title});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .1),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(children: [
+          Icon(icon, color: color),
+          const SizedBox(width: 10),
+          Expanded(child: Text(title)),
+        ]),
       );
 }

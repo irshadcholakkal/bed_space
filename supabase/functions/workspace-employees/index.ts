@@ -1,7 +1,6 @@
 import { database, required } from "../_shared/backend.ts";
 import { refreshGoogleAccess } from "../_shared/google-session.mjs";
 import { ownerRefreshToken } from "../_shared/google-vault-store.ts";
-import { VaultEmpty } from "../_shared/google-vault.mjs";
 
 const permissions = [
   "occupancy",
@@ -109,7 +108,7 @@ async function googleToken(refreshToken: string, email: string) {
       String((error as Error)?.message ?? error).slice(0, 200),
     );
     throw new RequestError(
-      "The workspace owner needs to reconnect Google in Employees.",
+      "The workspace owner needs to sign in to Bedspace with Google again.",
       503,
     );
   }
@@ -134,6 +133,68 @@ async function storage(owner: string) {
     throw new RequestError("The owner needs to connect a workspace.", 409);
   }
   return binding;
+}
+
+/// The owner's current workspace spreadsheet and a Google access token for it.
+///
+/// Employees always work in the spreadsheet the owner uses now. The token is
+/// the owner's own Google connection (kept fresh whenever they sign in or
+/// reconnect in Settings). The copy saved by the older "Connect Google for
+/// employees" step is only a fallback, and only while it is for the same
+/// spreadsheet and Google account.
+async function ownerSheet(owner: string) {
+  const binding = await storage(owner);
+  const current = await ownerRefreshToken(owner).catch(() => null);
+  const [connection] = await database(
+    query("workspace_employee_connections", { owner_id: owner }),
+  );
+  const saved = connection &&
+      connection.spreadsheet_id === binding.spreadsheet_id &&
+      connection.google_email === binding.google_email
+    ? await decrypt(connection.encrypted_refresh_token, owner).catch(() =>
+      null
+    )
+    : null;
+  const tokens = [...new Set([current, saved].filter((t): t is string => !!t))];
+  if (!tokens.length) {
+    throw new RequestError(
+      "The workspace owner needs to sign in to Bedspace with Google again.",
+      503,
+    );
+  }
+  let failure: unknown;
+  for (const refresh of tokens) {
+    try {
+      return { binding, token: await googleToken(refresh, binding.google_email) };
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
+}
+
+/// Whether employees can reach the owner's spreadsheet, without calling
+/// Google: a spreadsheet is set up and the owner's Google connection is saved.
+async function sheetStatus(owner: string) {
+  const [binding] = await database(
+    query("storage_bindings", { user_id: owner }, "&select=spreadsheet_id,google_email"),
+  );
+  const [vault] = await database(
+    query("google_connections", { owner_id: owner }, "&select=owner_id"),
+  ).catch(() => []);
+  const [legacy] = await database(
+    query("workspace_employee_connections", { owner_id: owner }, "&select=spreadsheet_id,google_email"),
+  );
+  const legacyMatches = !!binding && legacy?.spreadsheet_id === binding.spreadsheet_id &&
+    legacy?.google_email === binding.google_email;
+  const ready = !!binding && (!!vault || legacyMatches);
+  return {
+    connected: ready,
+    sheet: binding
+      ? { spreadsheet_id: binding.spreadsheet_id, google_email: binding.google_email }
+      : null,
+    access: !binding ? "no_sheet" : ready ? "ready" : "reconnect",
+  };
 }
 
 /// Each employee's name from their own profile, keyed by invited email.
@@ -493,13 +554,7 @@ Deno.serve(async (request: Request) => {
             "&completed_at=not.is.null&order=completed_at.desc&limit=50",
           ),
         ),
-        connected: (await database(
-          query(
-            "workspace_employee_connections",
-            { owner_id: user.id },
-            "&select=owner_id",
-          ),
-        )).length > 0,
+        ...await sheetStatus(user.id),
         names: await employeeNames(user.id),
       });
     }
@@ -519,32 +574,34 @@ Deno.serve(async (request: Request) => {
       });
     }
     if (action === "connect") {
-      const binding = await storage(user.id);
-      // Older app versions send the token; current ones rely on the vault.
-      const refresh = input.refresh_token === undefined
-        ? await ownerRefreshToken(user.id).catch((error) => {
-          if (error instanceof VaultEmpty) {
-            throw new RequestError("Reconnect Google from Settings, then try again.", 409);
-          }
-          throw error;
-        })
-        : field(input.refresh_token, "Google connection", 4096);
-      const token = await googleToken(refresh, binding.google_email);
-      await sheetApi(binding.spreadsheet_id, token).request(
-        "?fields=spreadsheetId",
+      // "Check access": confirms employees can open the owner's spreadsheet
+      // right now, using the owner's current Google connection. Older app
+      // versions also send a refresh token; keep it as the fallback copy.
+      if (input.refresh_token !== undefined) {
+        const binding = await storage(user.id);
+        const refresh = field(input.refresh_token, "Google connection", 4096);
+        await googleToken(refresh, binding.google_email);
+        await change(
+          "workspace_employee_connections?on_conflict=owner_id",
+          "POST",
+          {
+            owner_id: user.id,
+            spreadsheet_id: binding.spreadsheet_id,
+            google_email: binding.google_email,
+            encrypted_refresh_token: await encrypt(refresh, user.id),
+          },
+          "resolution=merge-duplicates,return=minimal",
+        );
+      }
+      const { binding, token } = await ownerSheet(user.id);
+      const sheet = await sheetApi(binding.spreadsheet_id, token).request(
+        "?fields=spreadsheetId,properties.title",
       );
-      await change(
-        "workspace_employee_connections?on_conflict=owner_id",
-        "POST",
-        {
-          owner_id: user.id,
-          spreadsheet_id: binding.spreadsheet_id,
-          google_email: binding.google_email,
-          encrypted_refresh_token: await encrypt(refresh, user.id),
-        },
-        "resolution=merge-duplicates,return=minimal",
-      );
-      return reply({});
+      return reply({
+        ...await sheetStatus(user.id),
+        verified: true,
+        title: sheet?.properties?.title ?? "",
+      });
     }
     if (action === "invite" || action === "update" || action === "remove") {
       if (action === "remove" || action === "update") {
@@ -559,23 +616,9 @@ Deno.serve(async (request: Request) => {
         );
         return reply({});
       }
-      // Changing an existing employee's permissions never needs Google;
-      // only a new invitation does, since its employee will read the Sheet.
-      if (action === "invite") {
-        const binding = await storage(user.id);
-        const [connection] = await database(
-          own("workspace_employee_connections", {}),
-        );
-        if (
-          connection?.spreadsheet_id !== binding.spreadsheet_id ||
-          connection?.google_email !== binding.google_email
-        ) {
-          throw new RequestError(
-            "Connect Google for employee access first.",
-            409,
-          );
-        }
-      }
+      // An invitation only needs a workspace spreadsheet to exist. Employees
+      // read it through the owner's current Google connection.
+      if (action === "invite") await storage(user.id);
       const selected = input.permissions;
       if (
         !Array.isArray(selected) || !selected.length ||
@@ -713,33 +756,7 @@ Deno.serve(async (request: Request) => {
         403,
       );
     }
-    const binding = await storage(member.owner_id);
-    const [connection] = await database(
-      query("workspace_employee_connections", { owner_id: member.owner_id }),
-    );
-    if (
-      connection?.spreadsheet_id !== binding.spreadsheet_id ||
-      connection?.google_email !== binding.google_email
-    ) {
-      throw new RequestError(
-        "The workspace owner needs to reconnect Google in Employees.",
-        503,
-      );
-    }
-    // Prefer the owner's current Google token (renewed whenever they reconnect
-    // in Settings); the copy saved when employees were enabled goes stale.
-    const saved = await decrypt(
-      connection.encrypted_refresh_token,
-      member.owner_id,
-    );
-    const current = await ownerRefreshToken(member.owner_id).catch(() => null);
-    let token: string;
-    try {
-      token = await googleToken(current ?? saved, connection.google_email);
-    } catch (error) {
-      if (!current || current === saved) throw error;
-      token = await googleToken(saved, connection.google_email);
-    }
+    const { binding, token } = await ownerSheet(member.owner_id);
     const sheet = sheetApi(binding.spreadsheet_id, token);
     if (action === "data") {
       return reply(await workspaceData(sheet, member.permissions));
