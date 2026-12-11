@@ -7,6 +7,7 @@ import 'month_financials.dart';
 import 'payment_model.dart';
 import 'room_model.dart';
 import 'tenant_model.dart';
+import '../services/app_currency.dart';
 
 /// What a reminder is about.
 enum ReminderKind {
@@ -59,8 +60,8 @@ class AppReminder {
 }
 
 String _money(double value) => value == value.roundToDouble()
-    ? 'AED ${NumberFormat('#,##0').format(value)}'
-    : 'AED ${NumberFormat('#,##0.00').format(value)}';
+    ? AppCurrency.format(value)
+    : AppCurrency.format(value, decimals: true);
 
 String _monthKey(DateTime date) => DateFormat('yyyy-MM').format(date);
 

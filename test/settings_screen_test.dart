@@ -86,12 +86,18 @@ void main() {
 
   testWidgets('sign out asks first, then signs out', (tester) async {
     await open(tester);
+    await tester.scrollUntilVisible(find.text('Sign out'), 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     expect(find.text('Sign out?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(auth.events, isEmpty);
+    await tester.scrollUntilVisible(find.text('Sign out'), 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));

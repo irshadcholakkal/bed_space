@@ -13,6 +13,7 @@ import '../widgets/room_media_picker.dart';
 import '../widgets/room_sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
+import '../../data/services/app_currency.dart';
 
 const _paper = AppTheme.backgroundColor;
 const _ink = AppTheme.textColor;
@@ -101,7 +102,7 @@ class _PropertyPortfolioScreenState extends State<PropertyPortfolioScreen> {
 
   String get _base => widget.financial ? '/financials' : '/rooms';
   String _money(double value) =>
-      'AED ${NumberFormat('#,##0.00').format(value)}';
+      AppCurrency.format(value, decimals: true);
 
   void _open({String? building, String? room}) {
     context.push(Uri(path: _base, queryParameters: {

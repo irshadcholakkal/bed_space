@@ -1,6 +1,7 @@
 /// Bedspace PWA: Supabase customer identity and customer-owned Google storage.
 library;
 
+import 'dart:async';
 import 'dart:ui' show DartPluginRegistrant;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -31,6 +32,7 @@ import 'presentation/routing/app_routes.dart';
 import 'presentation/widgets/page_status.dart';
 import 'presentation/widgets/sync_status_bar.dart';
 import 'presentation/widgets/app_update_gate.dart';
+import 'data/services/app_currency.dart';
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
@@ -56,6 +58,9 @@ void main() async {
   await AppRouteIntent.restore();
   initializeDatabasePlatform();
   await SaasService.initialize();
+  // Saved currency first so the first screen shows it; then the profile's.
+  await AppCurrency.restoreCached();
+  unawaited(AppCurrency.load());
 
   // Workmanager supports Android and iOS, and accesses dart:io on creation.
   final backgroundCapable = !kIsWeb &&

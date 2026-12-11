@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
+import '../../data/services/app_currency.dart';
 import '../theme/app_theme.dart';
 
 const _ink = AppTheme.textColor;
@@ -371,30 +372,25 @@ class MoneyField extends StatelessWidget {
           FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
         ],
         decoration: InputDecoration(
-            labelText: label, prefixText: 'AED ', helperText: helper),
+            labelText: label,
+            prefixText: '${AppCurrency.code} ',
+            helperText: helper),
       );
 }
 
-/// Parses a dirham amount, or null when empty or invalid.
+/// Parses an amount (with or without a currency code), or null when empty
+/// or invalid.
 double? parseMoney(String text) {
-  final value = double.tryParse(
-      text.trim().replaceAll(',', '').replaceFirst(RegExp(r'^AED\s*'), ''));
+  final value = double.tryParse(text
+      .trim()
+      .replaceAll(',', '')
+      .replaceFirst(RegExp(r'^[A-Za-z]{3}\s*'), ''));
   return value == null || !value.isFinite || value < 0 ? null : value;
 }
 
-/// "AED 1,250" without decimals when whole. Rounded to fils first, so a
-/// prorated 499.9999 (1000 / 30 * 15) shows as "AED 500".
-String formatMoney(double value) {
-  final fils = (value * 100).round();
-  final whole = (fils.abs() ~/ 100)
-      .toString()
-      .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
-  final sign = fils < 0 ? '-' : '';
-  final cents = fils.abs() % 100;
-  return cents == 0
-      ? 'AED $sign$whole'
-      : 'AED $sign$whole.${cents.toString().padLeft(2, '0')}';
-}
+/// "AED 1,250" in the workspace currency, without decimals when whole.
+/// Rounded to cents first, so a prorated 499.9999 shows as "AED 500".
+String formatMoney(double value) => AppCurrency.format(value);
 
 /// Helper text for a monthly discount field: what the tenant pays after it.
 String discountHelper(double? rent, String discountText) {

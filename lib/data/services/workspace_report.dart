@@ -1,6 +1,7 @@
 import 'package:intl/intl.dart';
 
 import '../models/room_media_model.dart';
+import 'app_currency.dart';
 
 class ReportTable {
   final String title;
@@ -67,10 +68,10 @@ List<ReportTable> workspaceReport(Map<String, dynamic> tabs) {
       'Capacity',
       'Lower beds',
       'Upper beds',
-      'Lower bed rent (AED)',
-      'Upper bed rent (AED)',
-      'Monthly rent (AED)',
-      'Monthly utilities (AED)',
+      'Lower bed rent (${AppCurrency.code})',
+      'Upper bed rent (${AppCurrency.code})',
+      'Monthly rent (${AppCurrency.code})',
+      'Monthly utilities (${AppCurrency.code})',
       'Media',
     ], [
       for (final row in rooms)
@@ -109,8 +110,8 @@ List<ReportTable> workspaceReport(Map<String, dynamic> tabs) {
       'Property',
       'Room',
       'Bed',
-      'Monthly rent (AED)',
-      'Advance (AED)',
+      'Monthly rent (${AppCurrency.code})',
+      'Advance (${AppCurrency.code})',
       'Joined',
       'Rent due day',
       'Status',
@@ -138,13 +139,13 @@ List<ReportTable> workspaceReport(Map<String, dynamic> tabs) {
       'Room',
       'Bed',
       'Move-in date',
-      'Rent (AED)',
-      'Advance (AED)',
-      'Rent paid (AED)',
+      'Rent (${AppCurrency.code})',
+      'Advance (${AppCurrency.code})',
+      'Rent paid (${AppCurrency.code})',
       'Payment date',
       'Rent due day',
       'Status',
-      'Refund (AED)',
+      'Refund (${AppCurrency.code})',
     ], [
       for (final row in bookings)
         [
@@ -168,7 +169,7 @@ List<ReportTable> workspaceReport(Map<String, dynamic> tabs) {
       'Property',
       'Room',
       'For',
-      'Amount (AED)',
+      'Amount (${AppCurrency.code})',
       'Rent month',
       'Paid on',
     ], [
@@ -187,7 +188,7 @@ List<ReportTable> workspaceReport(Map<String, dynamic> tabs) {
       'Property',
       'Room',
       'Expense type',
-      'Amount (AED)',
+      'Amount (${AppCurrency.code})',
       'Date',
       'Description',
       'Tenant',

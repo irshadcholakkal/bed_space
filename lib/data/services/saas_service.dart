@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:async';
+import 'app_currency.dart';
 import 'auth_callback_error.dart';
 import 'google_token_store.dart';
 import '../../presentation/routing/app_routes.dart';
@@ -36,6 +37,9 @@ class SaasService {
           client.auth.onAuthStateChange.listen((state) {
         if (state.event == AuthChangeEvent.passwordRecovery) {
           passwordRecovery = true;
+        }
+        if (state.event == AuthChangeEvent.signedIn) {
+          unawaited(AppCurrency.load());
         }
         unawaited(_rememberGoogleTokens(state.session,
             newSignIn: state.event == AuthChangeEvent.signedIn));

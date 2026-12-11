@@ -1,6 +1,5 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import '../../data/models/bed_model.dart';
 import '../../data/models/room_model.dart';
@@ -9,6 +8,7 @@ import '../screens/tenants_management_screen.dart';
 import '../theme/app_theme.dart';
 import 'booking_dialog.dart';
 import 'room_sharing_actions.dart';
+import '../../data/services/app_currency.dart';
 
 /// One rentable space with its free beds listed, each with a price and the
 /// three things people do with a free bed: move a tenant in, book it for a
@@ -47,7 +47,7 @@ class _AvailableSpaceCardState extends State<AvailableSpaceCard> {
   bool _showAll = false;
 
   static String money(double value) =>
-      'AED ${NumberFormat('#,##0').format(value)}';
+      AppCurrency.format(value);
 
   double _rent(BedModel bed) => bed.bedType == BedType.lower
       ? widget.room.lowerBedRent

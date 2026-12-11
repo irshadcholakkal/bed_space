@@ -3,6 +3,7 @@ import '../models/billing_snapshot.dart';
 import '../models/payment_model.dart';
 import '../models/room_model.dart';
 import '../models/room_media_model.dart';
+import 'app_currency.dart';
 
 class StatusMessageService {
   static String roomDetails(
@@ -23,7 +24,8 @@ class StatusMessageService {
       ? ''
       : '\n\nRoom photos and videos\n${media.map((item) => '${item.isVideo ? 'Video' : 'Photo'} - ${item.name}\n${item.viewUrl}').join('\n\n')}';
 
-  static String money(double amount) => 'AED ${amount.toStringAsFixed(2)}';
+  static String money(double amount) =>
+      AppCurrency.format(amount, decimals: true);
 
   static String paymentStatus(BillingSnapshot bill, {DateTime? now}) =>
       'Hello ${bill.tenant.tenantName},\n\nRent payment status - ${bill.monthLabel}\n'

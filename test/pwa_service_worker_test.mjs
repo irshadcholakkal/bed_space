@@ -85,7 +85,12 @@ test('A complete valid release is cached', async () => {
     : String(url).endsWith('index.html') ? shell()
     : new Response('app()', { headers: { 'Content-Type': 'text/javascript' } }));
   await w.install();
-  assert.equal(w.stored.size, 2);
+  // Both app files, plus the release details the app shows in Settings.
+  assert.equal(w.stored.size, 3);
+  const release = [...w.stored.entries()]
+    .find(([url]) => String(url).endsWith('__bedspace_release__'));
+  assert.ok(release, 'release details are saved');
+  assert.equal((await release[1].clone().json()).version, 'test');
 });
 test('App cache loss fetches /app/ rather than the Next landing page', async () => {
   const requested = [];

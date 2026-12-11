@@ -139,7 +139,8 @@ export function workspaceReminders({ tabs, account, today, daysBefore = 3, googl
   return out;
 }
 
-const aed = (value) => `AED ${value.toLocaleString('en-US', {
+/// "AED 1,250" in the owner's currency (an ISO code such as AED, SAR, USD).
+const amount = (value, currency = 'AED') => `${/^[A-Z]{3}$/.test(currency) ? currency : 'AED'} ${value.toLocaleString('en-US', {
   minimumFractionDigits: value % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 const names = (items) => {
@@ -149,7 +150,7 @@ const names = (items) => {
 
 /// One short notification summing up the day, or null when nothing needs
 /// attention. Urgent items lead the title.
-export function dailyDigest(reminders) {
+export function dailyDigest(reminders, { currency = 'AED' } = {}) {
   if (!reminders.length) return null;
   const late = reminders.filter((r) => r.kind === 'rent_overdue' || r.kind === 'rent_partial');
   const today = reminders.filter((r) => r.kind === 'rent_due_today');
@@ -165,7 +166,7 @@ export function dailyDigest(reminders) {
   }
   if (late.length) {
     const total = late.reduce((sum, r) => sum + r.balance, 0);
-    title ??= `${plural(late.length, 'rent', 'rents')} overdue · ${aed(money(total))}`;
+    title ??= `${plural(late.length, 'rent', 'rents')} overdue · ${amount(money(total), currency)}`;
     lines.push(`Overdue: ${names(late)}`);
   }
   if (today.length) {

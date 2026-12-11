@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'google_token_store.dart';
@@ -24,10 +25,16 @@ class EmployeeRequestException implements Exception {
 }
 
 class EmployeeService {
+  /// Replaces the server in widget tests.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(
+      String action, Map<String, dynamic> fields)? testHandler;
+
   static Future<Map<String, dynamic>> call(
     String action, [
     Map<String, dynamic> fields = const {},
   ]) async {
+    if (testHandler != null) return testHandler!(action, fields);
     try {
       final result = await SaasService.client.functions
           .invoke('workspace-employees', body: {

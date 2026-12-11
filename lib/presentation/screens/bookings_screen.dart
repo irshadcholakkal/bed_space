@@ -9,6 +9,7 @@ import '../blocs/management/management_bloc.dart';
 import '../widgets/booking_dialog.dart';
 import '../widgets/employee_mark_chip.dart';
 import '../widgets/page_status.dart';
+import '../../data/services/app_currency.dart';
 
 class BookingsScreen extends StatefulWidget {
   const BookingsScreen({super.key});
@@ -49,7 +50,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Text(
-                                'Received AED ${(booking.advanceAmount + booking.rentPaid).toStringAsFixed(2)}. Enter the refund paid now. Payment and refund records are retained.'),
+                                'Received ${AppCurrency.format((booking.advanceAmount + booking.rentPaid), decimals: true)}. Enter the refund paid now. Payment and refund records are retained.'),
                             const SizedBox(height: 16),
                             TextFormField(
                                 initialValue: refund,
@@ -57,8 +58,9 @@ class _BookingsScreenState extends State<BookingsScreen> {
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
                                         decimal: true),
-                                decoration: const InputDecoration(
-                                    labelText: 'Refund paid (AED)'),
+                                decoration: InputDecoration(
+                                    labelText:
+                                        'Refund paid (${AppCurrency.code})'),
                                 validator: (value) {
                                   final amount = double.tryParse(value ?? '');
                                   return amount == null ||
@@ -189,17 +191,17 @@ class _BookingsScreenState extends State<BookingsScreen> {
               Text(
                   'Move-in ${DateFormat('dd MMM yyyy').format(booking.moveInDate)}'),
               Text(
-                  'Monthly rent AED ${booking.rentAmount.toStringAsFixed(2)} · Due day ${booking.rentDueDay}'),
+                  'Monthly rent ${AppCurrency.format(booking.rentAmount, decimals: true)} · Due day ${booking.rentDueDay}'),
               Text(
-                  'Advance received AED ${booking.advanceAmount.toStringAsFixed(2)}'),
+                  'Advance received ${AppCurrency.format(booking.advanceAmount, decimals: true)}'),
               Text(
-                  'Rent received AED ${booking.rentPaid.toStringAsFixed(2)} for ${booking.rentMonth}'),
+                  'Rent received ${AppCurrency.format(booking.rentPaid, decimals: true)} for ${booking.rentMonth}'),
               if (booking.advanceAmount + booking.rentPaid > 0)
                 Text(
                     'Payment date ${DateFormat('dd MMM yyyy').format(booking.paymentDate)}'),
               if (booking.status == BookingStatus.cancelled)
                 Text(
-                    'Refund paid AED ${booking.refundAmount.toStringAsFixed(2)}'),
+                    'Refund paid ${AppCurrency.format(booking.refundAmount, decimals: true)}'),
               if (booking.status == BookingStatus.reserved) ...[
                 if (occupant != null)
                   Padding(

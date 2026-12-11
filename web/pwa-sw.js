@@ -67,7 +67,7 @@ self.addEventListener('install', (event) => {
     // chooses "Update" (or the release is required), so nobody loses a form
     // they are filling in to a sudden reload. The app applies a waiting
     // update by itself the next time it is opened.
-    if (!self.registration.active) await self.skipWaiting();
+    if (!self.registration?.active) await self.skipWaiting();
   })());
 });
 

@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../models/billing_snapshot.dart';
 import '../models/payment_model.dart';
+import 'app_currency.dart';
 
 class BillingPdfService {
   static Future<Uint8List> generate(BillingSnapshot bill,
@@ -33,7 +34,8 @@ class BillingPdfService {
     final pdf = pw.Document(
         title: '${receipt ? 'Receipt' : 'Invoice'} $number', author: company);
     final accent = PdfColor.fromHex('#ff385c');
-    String money(double amount) => 'AED ${amount.toStringAsFixed(2)}';
+    String money(double amount) =>
+        AppCurrency.format(amount, decimals: true);
     pw.Widget row(String label, String value, {bool bold = false}) =>
         pw.Padding(
             padding: const pw.EdgeInsets.symmetric(vertical: 6),

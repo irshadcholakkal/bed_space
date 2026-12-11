@@ -15,6 +15,7 @@ import '../widgets/sharing_actions.dart';
 import '../widgets/refresh_workspace.dart';
 import '../widgets/page_status.dart';
 import '../widgets/reminders.dart';
+import '../../data/services/app_currency.dart';
 
 /// Financials: one month at a time. A summary of what came in and went out,
 /// then who still has to pay, who has paid, and the month's expenses.
@@ -710,7 +711,7 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                   }),
                   decoration: InputDecoration(
                     labelText: 'Amount received',
-                    prefixText: 'AED ',
+                    prefixText: '${AppCurrency.code} ',
                     errorText: error,
                   ),
                 ),
@@ -729,9 +730,9 @@ class _TenantPaymentsScreenState extends State<TenantPaymentsScreen> {
                           (due - off).clamp(0, double.infinity).toDouble());
                     }
                   }),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Discount (optional)',
-                    prefixText: 'AED ',
+                    prefixText: '${AppCurrency.code} ',
                     helperText: 'Rent you are letting go for this month',
                   ),
                 ),

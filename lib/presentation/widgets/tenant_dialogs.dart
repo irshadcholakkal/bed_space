@@ -13,6 +13,7 @@ import '../../data/models/payment_model.dart';
 import '../theme/app_theme.dart';
 import 'add_tenant_form.dart';
 import 'edit_tenant_form.dart';
+import '../../data/services/app_currency.dart';
 
 /// Opens the add-tenant form, optionally with a bed already chosen.
 void showAddTenantDialog(
@@ -372,7 +373,7 @@ class _DeleteTenantSheetState extends State<_DeleteTenantSheet> {
     final payments = count == 0
         ? 'Any payments, refunds and the booking for this stay'
         : '$count payment${count == 1 ? '' : 's'} '
-            '(AED ${money.format(widget.paymentTotal)}), refunds and the '
+            '(${AppCurrency.code} ${money.format(widget.paymentTotal)}), refunds and the '
             'booking for this stay';
     const body = TextStyle(color: AppTheme.secondaryTextColor, fontSize: 15);
     return Padding(

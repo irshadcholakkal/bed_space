@@ -114,8 +114,15 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 
 /// Asks the server for a newer release. Returns available, latest, offline,
 /// unavailable or failed.
+async function bedspaceFindRegistration() {
+  if (bedspaceRegistration) return bedspaceRegistration;
+  try {
+    return await navigator.serviceWorker?.getRegistration(new URL('./', document.baseURI).href) || null;
+  } catch (_) { return null; }
+}
+
 window.bedspaceCheckForUpdate = async () => {
-  const registration = bedspaceRegistration;
+  const registration = await bedspaceFindRegistration();
   if (!registration) return 'unavailable';
   if (!navigator.onLine) return 'offline';
   if (bedspaceUpdate.state === 'available') return 'available';
@@ -137,7 +144,7 @@ window.bedspaceCheckForUpdate = async () => {
 
 /// Switches to the waiting release; the page reloads when it takes over.
 window.bedspaceApplyUpdate = async () => {
-  const registration = bedspaceRegistration;
+  const registration = await bedspaceFindRegistration();
   bedspaceApplying = true;
   bedspaceUpdate.state = 'updating';
   bedspacePublishUpdate();
@@ -151,11 +158,20 @@ window.bedspaceApplyUpdate = async () => {
   return 'updating';
 };
 
-// Kept for older app code: check, and install straight away if there is one.
+// Original contract, kept for older app code: check for a release and
+// reload onto the newest one. Returns updating, or failed when offline or
+// unavailable. Offline data is never cleared.
 window.bedspaceForceUpdate = async () => {
-  const result = await window.bedspaceCheckForUpdate();
-  if (result === 'available') return window.bedspaceApplyUpdate();
-  return result;
+  if (!navigator.onLine || !navigator.serviceWorker) return 'failed';
+  const registration = await bedspaceFindRegistration();
+  if (!registration) { window.location.reload(); return 'updating'; }
+  try {
+    await registration.update();
+    if (registration.waiting) return window.bedspaceApplyUpdate();
+    if (registration.installing) return 'updating';
+    window.location.reload();
+    return 'updating';
+  } catch (_) { return 'failed'; }
 };
 
 // Capture the browser's install event before Flutter starts.

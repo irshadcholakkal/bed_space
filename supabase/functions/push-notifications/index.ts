@@ -123,13 +123,16 @@ async function digestFor(settings: Settings, today: [number, number, number]) {
       console.error("push-notifications google", settings.owner_id, googleError);
     }
   }
+  const [profile] = await database(
+    query("profiles", { user_id: eq(settings.owner_id), select: "currency" }),
+  ).catch(() => []);
   const digest = dailyDigest(workspaceReminders({
     tabs,
     account: await account(settings.owner_id),
     today,
     daysBefore: settings.days_before,
     googleProblem,
-  }));
+  }), { currency: profile?.currency ?? "AED" });
   return { digest, googleError };
 }
 

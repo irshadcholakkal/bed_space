@@ -130,3 +130,11 @@ test('extra payments (with a label) never count as rent', () => {
   const overdue = reminders.filter((r) => r.month === '2026-11').map((r) => r.tenant);
   assert.deepEqual(overdue, ['Ali']);
 });
+
+test('daily summary uses the owner currency', () => {
+  const digest = dailyDigest([
+    { kind: 'rent_overdue', level: 'urgent', tenant: 'Ali', balance: 1250 },
+  ], { currency: 'SAR' });
+  assert.match(digest.title, /SAR 1,250/);
+  assert.doesNotMatch(digest.title, /AED/);
+});

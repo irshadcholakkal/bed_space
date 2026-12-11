@@ -18,6 +18,7 @@ import '../widgets/workspace_backup_tile.dart';
 import '../widgets/workspace_data_tile.dart';
 import 'employees_screen.dart';
 import '../widgets/app_update_gate.dart';
+import '../../data/services/app_currency.dart';
 
 /// Account, workspace, team and app settings.
 class SettingsScreen extends StatefulWidget {
@@ -49,6 +50,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!opened && mounted) _say('Could not open Google Sheets.');
   }
 
+  Future<void> _chooseCurrency() async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _CurrencyPicker(),
+    );
+    if (chosen == null || chosen == AppCurrency.code || !mounted) return;
+    try {
+      await AppCurrency.save(chosen);
+      // Redraw every open screen so amounts show the new currency at once.
+      WidgetsBinding.instance.reassembleApplication();
+      if (mounted) {
+        _say('Currency changed to ${AppCurrency.option(chosen).name}. '
+            'Amounts are not converted.');
+      }
+    } catch (error) {
+      if (mounted) {
+        _say(error is StateError
+            ? error.message
+            : 'Could not change the currency. Check your connection.');
+      }
+    }
+  }
+
   Future<void> _checkForUpdate() async {
     final status = AppUpdate.status.value;
     if (status.busy) return;
@@ -68,7 +94,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case UpdateCheck.unavailable:
         _say('Updates are installed automatically in this browser.');
       case UpdateCheck.failed:
-        _say('Could not check for updates. Check your connection and try again.');
+        _say(
+            'Could not check for updates. Check your connection and try again.');
     }
   }
 
@@ -217,6 +244,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _section('Notifications', const [PushNotificationSettings()]),
                 if (sheetId != null)
                   _section('Workspace', [
+                    ValueListenableBuilder<String>(
+                      valueListenable: AppCurrency.listenable,
+                      builder: (context, code, _) {
+                        final option = AppCurrency.option(code);
+                        return ListTile(
+                          leading:
+                              const Icon(CupertinoIcons.money_dollar_circle),
+                          title: const Text('Currency'),
+                          subtitle: Text(
+                              'Rent, payments, receipts and reports in ${option.name}'),
+                          trailing:
+                              Row(mainAxisSize: MainAxisSize.min, children: [
+                            Text(code,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.primaryColor)),
+                            const SizedBox(width: 4),
+                            const Icon(CupertinoIcons.chevron_right, size: 16),
+                          ]),
+                          onTap: _chooseCurrency,
+                        );
+                      },
+                    ),
                     ListTile(
                       leading: const Icon(CupertinoIcons.table),
                       title: const Text('Google Sheet'),
@@ -285,8 +335,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ValueListenableBuilder<AppUpdateStatus>(
                       valueListenable: AppUpdate.status,
                       builder: (context, status, _) {
-                        final available =
-                            status.state == UpdateState.available;
+                        final available = status.state == UpdateState.available;
                         final current = status.current?.label ?? '';
                         return ListTile(
                           leading: SpinningIcon(
@@ -448,4 +497,111 @@ class BuiltByFooter extends StatelessWidget {
 
 extension on String {
   String ifEmpty(String fallback) => isEmpty ? fallback : this;
+}
+
+/// Searchable list of currencies; returns the chosen ISO code.
+class _CurrencyPicker extends StatefulWidget {
+  const _CurrencyPicker();
+
+  @override
+  State<_CurrencyPicker> createState() => _CurrencyPickerState();
+}
+
+class _CurrencyPickerState extends State<_CurrencyPicker> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _query.toLowerCase();
+    final current = AppCurrency.code;
+    final options = [
+      // A code saved earlier that is not in the list still shows.
+      if (!currencyOptions.any((option) => option.code == current))
+        AppCurrency.option(current),
+      ...currencyOptions,
+    ]
+        .where((option) =>
+            query.isEmpty ||
+            option.code.toLowerCase().contains(query) ||
+            option.name.toLowerCase().contains(query))
+        .toList();
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints:
+            BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Currency',
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                const Text(
+                    'Used for rent, payments, expenses, receipts, reports and '
+                    'reminders, for you and your team. Existing amounts keep '
+                    'their numbers; they are not converted.',
+                    style: TextStyle(color: AppTheme.secondaryTextColor)),
+                const SizedBox(height: 12),
+                TextField(
+                  autofocus: false,
+                  onChanged: (value) => setState(() => _query = value.trim()),
+                  decoration: InputDecoration(
+                    hintText: 'Search currency or code',
+                    prefixIcon: const Icon(Icons.search),
+                    isDense: true,
+                    filled: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(28),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: options.isEmpty
+                ? const Center(child: Text('No matching currency.'))
+                : ListView.builder(
+                    itemCount: options.length,
+                    itemBuilder: (context, index) {
+                      final option = options[index];
+                      final selected = option.code == current;
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: selected
+                              ? AppTheme.primaryColor
+                              : AppTheme.primaryColor.withValues(alpha: .08),
+                          child: Text(option.symbol,
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: selected
+                                      ? Colors.white
+                                      : AppTheme.primaryColor)),
+                        ),
+                        title: Text(option.name),
+                        subtitle: Text(
+                            AppCurrency.format(1250, currency: option.code)),
+                        trailing: selected
+                            ? const Icon(Icons.check_circle,
+                                color: AppTheme.primaryColor)
+                            : Text(option.code,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.secondaryTextColor)),
+                        onTap: () => Navigator.pop(context, option.code),
+                      );
+                    },
+                  ),
+          ),
+        ]),
+      ),
+    );
+  }
 }

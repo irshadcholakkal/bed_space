@@ -848,7 +848,16 @@ Deno.serve(async (request: Request) => {
     const { binding, token } = await ownerSheet(member.owner_id);
     const sheet = sheetApi(binding.spreadsheet_id, token);
     if (action === "data") {
-      return reply(await workspaceData(sheet, member.permissions));
+      const [profile] = await database(
+        query("profiles", { user_id: member.owner_id }, "&select=currency"),
+      ).catch(() => []);
+      return reply({
+        ...await workspaceData(sheet, member.permissions),
+        // The owner's currency, so amounts read the same for the whole team.
+        currency: /^[A-Z]{3}$/.test(profile?.currency ?? "")
+          ? profile.currency
+          : "AED",
+      });
     }
     if (action === "rent_due") {
       const month = validateDate(input.month, monthPattern);

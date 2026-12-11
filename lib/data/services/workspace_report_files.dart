@@ -50,18 +50,18 @@ class WorkspaceReportFiles {
   static final _amount = NumberFormat('#,##0.00');
 
   static String _display(Object value, String heading) =>
-      value is num && heading.endsWith('(AED)')
+      value is num && _isMoney(heading)
           ? value.toStringAsFixed(2)
           : value.toString();
 
   /// Thousands separators for people reading, not for spreadsheets.
   static String _readable(Object value, String heading) =>
-      value is num && heading.endsWith('(AED)')
+      value is num && _isMoney(heading)
           ? _amount.format(value)
           : value.toString();
 
   static bool _isAmount(ReportTable table, int column) =>
-      table.headings[column].endsWith('(AED)') ||
+      _isMoney(table.headings[column]) ||
       (table.rows.isNotEmpty && table.rows.every((r) => r[column] is num));
 
   static Future<Uint8List> _tabularPdf(
@@ -422,7 +422,7 @@ class WorkspaceReportFiles {
         widths[column] =
             math.max(widths[column], math.min(display.length + 3, 50));
         if (value is num && value.isFinite) {
-          final style = heading.endsWith('(AED)') ? ' s="2"' : '';
+          final style = _isMoney(heading) ? ' s="2"' : '';
           data.write('<c r="$cell"$style><v>$value</v></c>');
         } else {
           final style = index == 0 ? ' s="1"' : '';
@@ -480,3 +480,7 @@ class WorkspaceReportFiles {
     });
   }
 }
+
+
+/// A money column: its heading ends in a currency code, e.g. "Rent (AED)".
+bool _isMoney(String heading) => RegExp(r'([A-Z]{3})$').hasMatch(heading);

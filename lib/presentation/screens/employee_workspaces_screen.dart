@@ -14,6 +14,7 @@ import '../../data/services/saas_service.dart';
 import '../routing/app_routes.dart';
 import '../theme/app_theme.dart';
 import '../widgets/page_status.dart';
+import '../../data/services/app_currency.dart';
 
 class EmployeeWorkspacesScreen extends StatefulWidget {
   const EmployeeWorkspacesScreen({super.key});
@@ -342,10 +343,13 @@ String _prettyMonth(Object? value) {
   return date == null ? '${value ?? ''}' : _monthFormat.format(date);
 }
 
-String _money(Object? value) {
-  final amount = num.tryParse('${value ?? ''}') ?? 0;
-  return 'AED ${NumberFormat('#,##0.##').format(amount)}';
-}
+/// The currency of the workspace being viewed: the owner's choice, sent
+/// with the workspace data (AED until it loads).
+String _currency = AppCurrency.fallback;
+
+String _money(Object? value) =>
+    AppCurrency.format(num.tryParse('${value ?? ''}') ?? 0,
+        currency: _currency);
 
 class EmployeeWorkspaceScreen extends StatefulWidget {
   final String workspaceId;
@@ -473,6 +477,9 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspaceScreen> {
         if (mounted && SaasService.userId == _store.account) {
           setState(() {
             _data = data;
+            _currency = AppCurrency.isValid(data?['currency'] as String?)
+                ? data!['currency'] as String
+                : AppCurrency.fallback;
             _busy = false;
             _error = errorText;
             _offline = offline;
@@ -536,7 +543,7 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspaceScreen> {
       'Rent receipt',
       _name,
       if (tenant.isNotEmpty) '${tenant.first['name']}',
-      'AED ${payment['amount']} for ${payment['month']}',
+      '${_money(payment['amount'])} for ${payment['month']}',
       'Paid on ${payment['date']}',
       if ('${result['collected_by'] ?? ''}'.isNotEmpty)
         'Collected by ${result['collected_by']}',
@@ -2156,9 +2163,9 @@ class _CollectRentDialogState extends State<_CollectRentDialog> {
               TextField(
                 controller: _amount,
                 autofocus: manualAmount,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Amount received',
-                  prefixText: 'AED ',
+                  prefixText: '$_currency ',
                   border: OutlineInputBorder(),
                 ),
                 keyboardType:
@@ -2290,9 +2297,9 @@ class _ExpenseDialogState extends State<_ExpenseDialog> {
                     controller: _amount,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Amount',
-                      prefixText: 'AED ',
+                      prefixText: '$_currency ',
                       border: OutlineInputBorder(),
                     ),
                     validator: (value) {

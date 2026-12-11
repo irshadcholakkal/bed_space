@@ -10,6 +10,7 @@ import '../models/payment_model.dart';
 import '../models/room_model.dart';
 import '../models/tenant_model.dart';
 import 'workspace_report.dart';
+import 'app_currency.dart';
 
 /// A span of whole days, inclusive at both ends.
 class ReportPeriod {
@@ -346,18 +347,22 @@ class PeriodReport {
         'Rent months counted',
         firstMonth == lastMonth ? firstMonth : '$firstMonth – $lastMonth'
       ],
-      ['Rent due (AED)', totals.rentDue],
-      ['Rent collected (AED)', _money(totals.collected - totals.extras)],
-      if (totals.extras > 0) ['Extra payments (AED)', totals.extras],
-      ['Outstanding (AED)', totals.outstanding],
+      ['Rent due (${AppCurrency.code})', totals.rentDue],
+      [
+        'Rent collected (${AppCurrency.code})',
+        _money(totals.collected - totals.extras)
+      ],
+      if (totals.extras > 0)
+        ['Extra payments (${AppCurrency.code})', totals.extras],
+      ['Outstanding (${AppCurrency.code})', totals.outstanding],
       [
         'Collection rate',
         '${(totals.collectionRate * 100).toStringAsFixed(1)}%'
       ],
-      ['Expenses (AED)', totals.expenses],
-      ['Refunds (AED)', totals.refunds],
-      ['Net income (AED)', totals.net],
-      ['Payments received in period (AED)', totals.received],
+      ['Expenses (${AppCurrency.code})', totals.expenses],
+      ['Refunds (${AppCurrency.code})', totals.refunds],
+      ['Net income (${AppCurrency.code})', totals.net],
+      ['Payments received in period (${AppCurrency.code})', totals.received],
       ['Tenants during period', totals.tenants],
       ['Move-ins', totals.moveIns],
       ['Check-outs', totals.checkOuts],
@@ -377,7 +382,7 @@ class PeriodReport {
             'Item',
             'Value'
           ],
-          // Mixed text and money: keep the AED label on the row instead.
+          // Mixed text and money: keep the currency label on the row instead.
           [
             for (final row in summary)
               [
@@ -389,25 +394,25 @@ class PeriodReport {
           ]),
       ReportSection.monthly: ReportTable(
           'Month by month',
-          const [
+          [
             'Month',
-            'Rent due (AED)',
-            'Collected (AED)',
-            'Outstanding (AED)',
-            'Expenses (AED)',
-            'Refunds (AED)',
-            'Net (AED)',
+            'Rent due (${AppCurrency.code})',
+            'Collected (${AppCurrency.code})',
+            'Outstanding (${AppCurrency.code})',
+            'Expenses (${AppCurrency.code})',
+            'Refunds (${AppCurrency.code})',
+            'Net (${AppCurrency.code})',
           ],
           monthRows),
-      ReportSection.properties: ReportTable('By property', const [
+      ReportSection.properties: ReportTable('By property', [
         'Property',
         'Tenants',
-        'Rent due (AED)',
-        'Collected (AED)',
-        'Outstanding (AED)',
-        'Expenses (AED)',
-        'Refunds (AED)',
-        'Net (AED)',
+        'Rent due (${AppCurrency.code})',
+        'Collected (${AppCurrency.code})',
+        'Outstanding (${AppCurrency.code})',
+        'Expenses (${AppCurrency.code})',
+        'Refunds (${AppCurrency.code})',
+        'Net (${AppCurrency.code})',
       ], [
         for (final name in propertyNames)
           () {
@@ -426,28 +431,28 @@ class PeriodReport {
       ]),
       ReportSection.rent: ReportTable(
           'Rent collection',
-          const [
+          [
             'Month',
             'Tenant',
             'Phone',
             'Property',
             'Room',
-            'Rent due (AED)',
-            'Paid (AED)',
-            'Balance (AED)',
+            'Rent due (${AppCurrency.code})',
+            'Paid (${AppCurrency.code})',
+            'Balance (${AppCurrency.code})',
             'Status',
             'Due date',
             'Last paid',
           ],
           rentRows),
-      ReportSection.payments: ReportTable('Payments received', const [
+      ReportSection.payments: ReportTable('Payments received', [
         'Paid on',
         'Tenant',
         'Property',
         'Room',
         'For',
         'Month',
-        'Amount (AED)',
+        'Amount (${AppCurrency.code})',
       ], [
         for (final p in received)
           [
@@ -462,14 +467,14 @@ class PeriodReport {
             p.amount,
           ],
       ]),
-      ReportSection.expenses: ReportTable('Expenses', const [
+      ReportSection.expenses: ReportTable('Expenses', [
         'Date',
         'Property',
         'Room',
         'Category',
         'Description',
         'Tenant',
-        'Amount (AED)',
+        'Amount (${AppCurrency.code})',
       ], [
         for (final e in inPeriodExpenses)
           [
@@ -484,14 +489,14 @@ class PeriodReport {
             e.amount,
           ],
       ]),
-      ReportSection.movements: ReportTable('Move-ins and check-outs', const [
+      ReportSection.movements: ReportTable('Move-ins and check-outs', [
         'Date',
         'Event',
         'Tenant',
         'Phone',
         'Property',
         'Room',
-        'Monthly rent (AED)',
+        'Monthly rent (${AppCurrency.code})',
       ], [
         for (final m in movements) m.$2
       ]),
