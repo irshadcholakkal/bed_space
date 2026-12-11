@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show UserAttributes;
 
 import '../../data/services/employee_service.dart';
 import '../../data/services/employee_offline_store.dart';
@@ -30,6 +31,71 @@ class _EmployeeWorkspacesScreenState extends State<EmployeeWorkspacesScreen> {
     super.initState();
     _workspaces = _loadWorkspaces();
     AppSessionRoute.save(SaasService.userId, '/employee-workspaces');
+    if (SaasService.passwordRecovery) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _newPassword());
+    }
+  }
+
+  /// After a password-reset link: choose the new password right away.
+  Future<void> _newPassword() async {
+    SaasService.passwordRecovery = false;
+    final password = TextEditingController();
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialog) {
+        String? error;
+        var saving = false;
+        return StatefulBuilder(
+          builder: (dialog, update) => AlertDialog(
+            icon: const Icon(Icons.lock_reset),
+            title: const Text('Choose a new password'),
+            content: TextField(
+              controller: password,
+              obscureText: true,
+              autofocus: true,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: 'New password',
+                helperText: 'At least 8 characters',
+                errorText: error,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(dialog, false),
+                child: const Text('Later'),
+              ),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        if (password.text.length < 8) {
+                          update(() => error = 'Use at least 8 characters');
+                          return;
+                        }
+                        update(() => saving = true);
+                        try {
+                          await SaasService.client.auth.updateUser(
+                              UserAttributes(password: password.text));
+                          if (dialog.mounted) Navigator.pop(dialog, true);
+                        } catch (_) {
+                          update(() {
+                            saving = false;
+                            error = 'Could not save the password. Try again.';
+                          });
+                        }
+                      },
+                child: Text(saving ? 'Saving…' : 'Save password'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    password.dispose();
+    if (saved == true && mounted) _notice(context, 'Password updated.');
   }
 
   Future<Map<String, dynamic>> _loadWorkspaces() async {

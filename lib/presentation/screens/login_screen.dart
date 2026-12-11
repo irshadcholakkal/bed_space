@@ -310,11 +310,45 @@ class _LoginScreenState extends State<LoginScreen> {
                             minimumSize: const Size.fromHeight(54),
                             shape: const StadiumBorder()),
                         label: const Text('Connect Google Sheets & Drive'))),
-            if (SaasService.configured && GoRouter.maybeOf(context) != null)
-              TextButton(
-                onPressed: () => context.push('/employee-workspaces'),
-                child: const Text('Open employee workspaces'),
+            if (SaasService.configured &&
+                GoRouter.maybeOf(context) != null) ...[
+              const SizedBox(height: 16),
+              // Team members never set up a workspace of their own.
+              Material(
+                color: const Color(0xff111414),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: const BorderSide(color: Color(0x20ffffff))),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => context.go('/employee-workspaces'),
+                  child: const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Row(children: [
+                      Icon(Icons.badge_outlined, color: Color(0xff7fd1b9)),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Here to work for someone?',
+                                style: TextStyle(
+                                    color: Color(0xfff5f5f5),
+                                    fontWeight: FontWeight.w600)),
+                            SizedBox(height: 2),
+                            Text(
+                                'Skip setup and open the workspaces your '
+                                'employer invited you to.',
+                                style: TextStyle(color: _muted, fontSize: 13)),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_right, color: _muted),
+                    ]),
+                  ),
+                ),
               ),
+            ],
             if (_error != null || auth is AuthError) ...[
               const SizedBox(height: 16),
               Semantics(

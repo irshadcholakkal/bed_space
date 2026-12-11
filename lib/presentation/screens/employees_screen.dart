@@ -31,6 +31,63 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
   void initState() {
     super.initState();
     _run(() async {});
+    _checkPrivacy();
+  }
+
+  /// Who besides the owner can open the spreadsheet directly in Google.
+  Map<String, dynamic>? _privacy;
+  bool _privacyBusy = false;
+  String? _privacyError;
+
+  Future<void> _checkPrivacy({bool lockDown = false}) async {
+    setState(() {
+      _privacyBusy = true;
+      _privacyError = null;
+    });
+    try {
+      final result = await EmployeeService.call(
+          lockDown ? 'make_private' : 'sheet_privacy');
+      if (!mounted) return;
+      setState(() => _privacy = result);
+      if (lockDown) {
+        final failed = (result['failed'] as List? ?? const []).cast<Object>();
+        _say(failed.isEmpty
+            ? 'Done. Only you can open your spreadsheet now.'
+            : 'Some sharing could not be removed: ${failed.join(', ')}. '
+                'Remove it in Google Drive.');
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _privacyError = error is EmployeeRequestException
+            ? error.message
+            : 'Could not check who can open your spreadsheet.');
+      }
+    } finally {
+      if (mounted) setState(() => _privacyBusy = false);
+    }
+  }
+
+  Future<void> _makePrivate() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        icon: const Icon(Icons.lock_outline),
+        title: const Text('Make your spreadsheet private?'),
+        content: const Text(
+            'Everyone except you loses direct access to the spreadsheet and '
+            'its Drive folder in Google. Your team keeps working through '
+            'Bedspace with the permissions you gave them.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Make private')),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await _checkPrivacy(lockDown: true);
   }
 
   Map<String, dynamic> get _names =>
@@ -174,13 +231,14 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     await _run(() => EmployeeService.call('remove', {'id': member['id']}));
   }
 
-  String get _inviteLink => Uri.parse(SaasService.authRedirectUrl)
-      .resolve('employee-workspaces')
-      .toString();
+  /// The team sign-in page, with the invited email filled in.
+  String _inviteLink(String email) => Uri.parse(SaasService.authRedirectUrl)
+      .resolve('join')
+      .replace(queryParameters: {'email': email}).toString();
 
   String _inviteMessage(String email) =>
       'You have been invited to work in our Bedspace workspace.\n\n'
-      '1. Open $_inviteLink\n'
+      '1. Open ${_inviteLink(email)}\n'
       '2. Sign in with $email\n'
       '3. Tap Join';
 
@@ -216,7 +274,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                   ),
                   child: Row(children: [
                     Expanded(
-                      child: SelectableText(_inviteLink,
+                      child: SelectableText(_inviteLink(email),
                           style: const TextStyle(fontSize: 13)),
                     ),
                     IconButton(
@@ -333,6 +391,14 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                         onCheck: _checking ? null : _checkAccess,
                         onReconnect: _reconnectGoogle,
                       ),
+                      const SizedBox(height: 12),
+                      _PrivacyCard(
+                        privacy: _privacy,
+                        busy: _privacyBusy,
+                        error: _privacyError,
+                        onCheck: _privacyBusy ? null : () => _checkPrivacy(),
+                        onMakePrivate: _privacyBusy ? null : _makePrivate,
+                      ),
                       const SizedBox(height: 24),
                       Row(children: [
                         Expanded(
@@ -384,6 +450,150 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
 }
 
 // ---------------------------------------------------------------------------
+
+/// Whether the spreadsheet is owner-only in Google, and a one-tap fix if not.
+class _PrivacyCard extends StatelessWidget {
+  final Map<String, dynamic>? privacy;
+  final bool busy;
+  final String? error;
+  final VoidCallback? onCheck, onMakePrivate;
+  const _PrivacyCard({
+    required this.privacy,
+    required this.busy,
+    required this.error,
+    required this.onCheck,
+    required this.onMakePrivate,
+  });
+
+  static const _roles = {
+    'writer': 'can edit',
+    'commenter': 'can comment',
+    'reader': 'can view',
+    'fileOrganizer': 'can organise',
+    'organizer': 'can manage',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final files = EmployeeService.rows(privacy ?? const {}, 'files');
+    final shares = [
+      for (final file in files)
+        for (final share in EmployeeService.rows(file, 'shared'))
+          (file: '${file['kind']}', share: share),
+    ];
+    final unchecked = files.any((file) => file['checked'] != true);
+    final isPrivate = privacy != null && shares.isEmpty;
+    final (icon, color, title, body) = privacy == null
+        ? (
+            Icons.shield_outlined,
+            AppTheme.secondaryTextColor,
+            busy
+                ? 'Checking who can open your spreadsheet…'
+                : 'Spreadsheet privacy',
+            error ?? 'Make sure only you can open the spreadsheet in Google.',
+          )
+        : isPrivate
+            ? (
+                Icons.lock,
+                AppTheme.successColor,
+                'Only you can open your spreadsheet',
+                unchecked
+                    ? 'Your spreadsheet is private. Bedspace could not check '
+                        'every file; review sharing in Google Drive to be sure.'
+                    : 'Employees cannot open it in Google Sheets. They only see '
+                        'what you allow, through Bedspace.',
+              )
+            : (
+                Icons.lock_open,
+                AppTheme.errorColor,
+                'Your spreadsheet is shared in Google',
+                'These people can open your data directly in Google, outside '
+                    'the permissions you set here.',
+              );
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: color.withValues(alpha: .35)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              CircleAvatar(
+                backgroundColor: color.withValues(alpha: .12),
+                child: busy
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: color))
+                    : Icon(icon, color: color),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 15)),
+                    const SizedBox(height: 4),
+                    Text(body,
+                        style: const TextStyle(
+                            color: AppTheme.secondaryTextColor)),
+                  ],
+                ),
+              ),
+            ]),
+            if (shares.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final item in shares)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                      item.share['type'] == 'anyone'
+                          ? Icons.public
+                          : item.share['type'] == 'domain'
+                              ? Icons.domain
+                              : Icons.person_outline,
+                      color: AppTheme.errorColor),
+                  title: Text('${item.share['who']}',
+                      overflow: TextOverflow.ellipsis),
+                  subtitle: Text([
+                    _roles['${item.share['role']}'] ?? 'has access',
+                    item.file == 'folder'
+                        ? 'via the Drive folder'
+                        : 'spreadsheet',
+                    if (item.share['inherited'] == true) 'from a parent folder',
+                  ].join(' · ')),
+                ),
+            ],
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              if (shares.isNotEmpty)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.errorColor),
+                  onPressed: onMakePrivate,
+                  icon: const Icon(Icons.lock_outline, size: 18),
+                  label: const Text('Make private'),
+                ),
+              OutlinedButton.icon(
+                onPressed: onCheck,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: Text(privacy == null ? 'Check now' : 'Check again'),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// Which spreadsheet employees work in, and whether they can reach it.
 class _AccessCard extends StatelessWidget {

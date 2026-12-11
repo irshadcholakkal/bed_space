@@ -432,6 +432,17 @@ class _SaasAuthScreenState extends State<SaasAuthScreen> {
                       onPressed: _busy ? null : _switchMode,
                       child: Text(_register ? 'Sign in' : 'Create an account')),
                 ]),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed:
+                  _busy ? null : () => GoRouter.maybeOf(context)?.go('/join'),
+              style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  shape: const StadiumBorder(),
+                  side: const BorderSide(color: _line)),
+              icon: const Icon(CupertinoIcons.person_2, size: 18),
+              label: const Text('Invited by your employer? Team sign-in'),
+            ),
             const SizedBox(height: 18),
             const Text('Shared spaces, thoughtfully managed.',
                 textAlign: TextAlign.center,

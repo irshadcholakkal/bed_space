@@ -139,6 +139,19 @@ class GoogleDriveService {
     final uri =
         Uri.https('www.googleapis.com', '/drive/v3/files/$fileId/permissions');
     final headers = {'Authorization': 'Bearer $token'};
+    // Link sharing is only for room photos and videos. Never the workspace
+    // spreadsheet or any other document: those stay owner-only.
+    final file = await client
+        .get(
+            Uri.https('www.googleapis.com', '/drive/v3/files/$fileId',
+                {'fields': 'mimeType'}),
+            headers: headers)
+        .timeout(const Duration(seconds: 30));
+    if (file.statusCode != 200) throw _error(file.statusCode);
+    final mime = '${jsonDecode(file.body)['mimeType'] ?? ''}';
+    if (!mime.startsWith('image/') && !mime.startsWith('video/')) {
+      throw StateError('Only photos and videos can be shared by link.');
+    }
     final current = await client
         .get(
             uri.replace(

@@ -1,3 +1,4 @@
+import '../screens/employee_auth_screen.dart';
 import '../screens/employee_workspaces_screen.dart';
 import '../screens/bookings_screen.dart';
 import 'package:flutter/cupertino.dart';
@@ -52,6 +53,9 @@ GoRouter createAppRouter(Listenable refresh) {
       final path = state.uri.path;
       final signedIn = SaasService.userId != null;
       final authPage = path == '/login' || path == '/signup';
+      final teamPage = path == '/join';
+      // Team members sign in on their own page and land on their workspaces.
+      if (teamPage) return signedIn ? employeeHome : null;
       if (path == '/') {
         if (state.uri.queryParameters['view'] == 'signup' && !signedIn) {
           return Uri(path: '/signup', queryParameters: {
@@ -76,6 +80,9 @@ GoRouter createAppRouter(Listenable refresh) {
       if (!signedIn && !authPage) {
         final from = AppRoutes.safeDestination(path);
         if (from == null) return null; // Render a real not-found page.
+        if (from.startsWith(employeeHome)) {
+          return Uri(path: '/join', queryParameters: {'from': from}).toString();
+        }
         return Uri(path: '/login', queryParameters: {'from': from}).toString();
       }
       if (signedIn && authPage) {
@@ -99,6 +106,14 @@ GoRouter createAppRouter(Listenable refresh) {
                       : 'monthly',
                   initialMessage: SaasService.startupAuthError,
                 )),
+      GoRoute(
+          path: '/join',
+          builder: (_, state) => EmployeeAuthScreen(
+                email: state.uri.queryParameters['email'],
+                destination: AppRoutes.safeDestination(
+                    state.uri.queryParameters['from']),
+                initialMessage: SaasService.startupAuthError,
+              )),
       GoRoute(
           path: '/admin',
           builder: (_, __) => const SaasGate(

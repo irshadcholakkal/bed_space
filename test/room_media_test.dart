@@ -181,6 +181,9 @@ void main() {
     var shared = false;
     var changes = 0;
     final client = MockClient((request) async {
+      if (request.url.path == '/drive/v3/files/photo-id') {
+        return http.Response('{"mimeType":"image/jpeg"}', 200);
+      }
       expect(request.url.path, '/drive/v3/files/photo-id/permissions');
       if (request.method == 'GET') {
         return http.Response(
@@ -202,6 +205,24 @@ void main() {
     await drive.enableMediaLinkViewing(token: 'token', fileId: photo.fileId);
     await drive.enableMediaLinkViewing(token: 'token', fileId: photo.fileId);
     expect(changes, 1);
+    client.close();
+  });
+
+  test('link sharing never applies to the workspace spreadsheet', () async {
+    var shares = 0;
+    final client = MockClient((request) async {
+      if (request.url.path == '/drive/v3/files/sheet-id') {
+        return http.Response(
+            '{"mimeType":"application/vnd.google-apps.spreadsheet"}', 200);
+      }
+      shares++;
+      return http.Response('{}', 200);
+    });
+    await expectLater(
+        GoogleDriveService(client)
+            .enableMediaLinkViewing(token: 'token', fileId: 'sheet-id'),
+        throwsStateError);
+    expect(shares, 0);
     client.close();
   });
 

@@ -173,6 +173,69 @@ async function ownerSheet(owner: string) {
   throw failure;
 }
 
+type DrivePermission = {
+  id: string;
+  type: string;
+  role: string;
+  emailAddress?: string;
+  domain?: string;
+  displayName?: string;
+  permissionDetails?: { inherited?: boolean }[];
+};
+
+/// Who besides the owner can open a Drive file directly. The spreadsheet must
+/// stay owner-only: employees work through Bedspace, never in Google Sheets.
+async function driveSharing(fileId: string, token: string) {
+  const response = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}` +
+      "/permissions?supportsAllDrives=true&fields=permissions(id,type,role," +
+      "emailAddress,domain,displayName,permissionDetails(inherited))",
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15000),
+    },
+  );
+  // 403/404: a file Bedspace did not create (drive.file cannot see it).
+  if (!response.ok) return null;
+  const { permissions = [] } = await response.json() as {
+    permissions?: DrivePermission[];
+  };
+  return permissions.filter((p) => p.role !== "owner").map((p) => ({
+    id: p.id,
+    type: p.type,
+    role: p.role,
+    who: p.type === "anyone"
+      ? "Anyone with the link"
+      : p.type === "domain"
+      ? `Everyone at ${p.domain ?? "a domain"}`
+      : p.emailAddress || p.displayName || "Someone",
+    inherited: p.permissionDetails?.some((d) => d.inherited) ?? false,
+  }));
+}
+
+/// The owner's spreadsheet and workspace folder, with who else can open each.
+async function sheetPrivacy(owner: string) {
+  const { binding, token } = await ownerSheet(owner);
+  const files = [
+    { kind: "sheet", id: String(binding.spreadsheet_id) },
+    ...(binding.drive_folder_id
+      ? [{ kind: "folder", id: String(binding.drive_folder_id) }]
+      : []),
+  ];
+  const checked = await Promise.all(files.map(async (file) => {
+    const shared = await driveSharing(file.id, token);
+    return { kind: file.kind, checked: shared !== null, shared: shared ?? [] };
+  }));
+  return {
+    token,
+    files,
+    result: {
+      private: checked.every((file) => file.shared.length === 0),
+      files: checked,
+    },
+  };
+}
+
 /// Whether employees can reach the owner's spreadsheet, without calling
 /// Google: a spreadsheet is set up and the owner's Google connection is saved.
 async function sheetStatus(owner: string) {
@@ -572,6 +635,32 @@ Deno.serve(async (request: Request) => {
           ),
         ),
       });
+    }
+    if (action === "sheet_privacy") {
+      return reply((await sheetPrivacy(user.id)).result);
+    }
+    if (action === "make_private") {
+      // Removes every direct share of the spreadsheet and its folder, so only
+      // the owner (and Bedspace on their behalf) can open them.
+      const { token, files, result } = await sheetPrivacy(user.id);
+      const failed: string[] = [];
+      for (const [index, file] of result.files.entries()) {
+        for (const share of file.shared) {
+          const removed = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${
+              encodeURIComponent(files[index].id)
+            }/permissions/${encodeURIComponent(share.id)}?supportsAllDrives=true`,
+            {
+              method: "DELETE",
+              headers: { Authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(15000),
+            },
+          );
+          if (!removed.ok && removed.status !== 404) failed.push(share.who);
+        }
+      }
+      const after = (await sheetPrivacy(user.id)).result;
+      return reply({ ...after, failed });
     }
     if (action === "connect") {
       // "Check access": confirms employees can open the owner's spreadsheet

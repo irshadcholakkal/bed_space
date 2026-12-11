@@ -74,6 +74,24 @@ class GoogleAuthService {
     }
   }
 
+  /// Google sign-in for team members. Asks only for name and email: an
+  /// employee works in the owner's spreadsheet through Bedspace and never
+  /// grants access to their own Sheets or Drive (so Google shows no
+  /// sensitive-data warning). The page returns through the auth callback.
+  Future<void> signInForEmployee() async {
+    if (!SaasService.configured) {
+      throw StateError('Team sign-in is not configured for this app.');
+    }
+    const callback = String.fromEnvironment('SUPABASE_AUTH_REDIRECT_URL');
+    final launched = await SaasService.client.auth.signInWithOAuth(
+      OAuthProvider.google,
+      redirectTo: kIsWeb ? SaasService.authRedirectUrl : callback,
+      scopes: 'openid email profile',
+      queryParams: const {'prompt': 'select_account'},
+    );
+    if (!launched) throw StateError('Could not open Google sign-in.');
+  }
+
   /// Attempt silent sign-in (no UI). Returns access token if successful.
   Future<String?> signInSilently() async {
     connectionError = null;

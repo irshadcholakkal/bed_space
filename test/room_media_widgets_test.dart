@@ -136,6 +136,9 @@ void main() {
         .setMockMethodCallHandler(shareChannel, null));
     var changes = 0;
     final client = MockClient((request) async {
+      if (request.url.path == '/drive/v3/files/photo-id') {
+        return http.Response('{"mimeType":"image/jpeg"}', 200);
+      }
       expect(request.url.path, '/drive/v3/files/photo-id/permissions');
       if (request.method == 'GET') {
         return http.Response('{"permissions":[]}', 200);
