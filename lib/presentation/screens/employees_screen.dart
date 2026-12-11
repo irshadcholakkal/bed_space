@@ -159,12 +159,15 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       builder: (_) => const _InviteSheet(),
     );
     if (result == null || !mounted) return;
-    var invited = false;
+    Map<String, dynamic>? invited;
     await _run(() async {
-      await EmployeeService.call('invite', result);
-      invited = true;
+      invited = await EmployeeService.call('invite', result);
     });
-    if (invited && mounted) await _shareInvite('${result['email']}');
+    if (invited != null && mounted) {
+      await _shareInvite('${result['email']}',
+          password: invited!['temp_password'] as String?,
+          existingAccount: invited!['existing_account'] == true);
+    }
   }
 
   Future<void> _editPermissions(Map<String, dynamic> member) async {
@@ -209,95 +212,156 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     await _run(() => EmployeeService.call('remove', {'id': member['id']}));
   }
 
+  Future<void> _resetPassword(Map<String, dynamic> member) async {
+    final name = _nameOf(member['email']);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        icon: const Icon(Icons.key_outlined),
+        title: const Text('Reset temporary password?'),
+        content: Text('$name gets a new temporary password and must choose '
+            'their own again at the next sign-in. Their current password stops '
+            'working.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    Map<String, dynamic>? result;
+    await _run(() async {
+      result =
+          await EmployeeService.call('reset_password', {'id': member['id']});
+    });
+    if (result != null && mounted) {
+      await _shareInvite('${member['email']}',
+          password: result!['temp_password'] as String?);
+    }
+  }
+
   /// The team sign-in page, with the invited email filled in.
   String _inviteLink(String email) => Uri.parse(SaasService.authRedirectUrl)
       .resolve('join')
       .replace(queryParameters: {'email': email}).toString();
 
-  String _inviteMessage(String email) =>
+  String _inviteMessage(String email, {String? password}) =>
       'You have been invited to work in our Bedspace workspace.\n\n'
       '1. Open ${_inviteLink(email)}\n'
       '2. Sign in with $email\n'
+      '${password == null ? '' : '   Temporary password: $password\n'
+          '   (you will choose your own password right after)\n'}'
       '3. Tap Join';
 
-  Future<void> _shareInvite(String email) => showModalBottomSheet<void>(
-        context: context,
-        showDragHandle: true,
-        builder: (sheet) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(Icons.mark_email_read_outlined,
-                    size: 36, color: AppTheme.successColor),
+  /// The member's saved temporary password (until they change it).
+  String? _tempPasswordOf(String email) {
+    for (final member in EmployeeService.rows(_data ?? const {}, 'members')) {
+      if (member['email'] == email) return member['temp_password'] as String?;
+    }
+    return null;
+  }
+
+  Future<void> _shareInvite(String email,
+      {String? password, bool existingAccount = false}) {
+    password ??= _tempPasswordOf(email);
+    final message = _inviteMessage(email, password: password);
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.mark_email_read_outlined,
+                  size: 36, color: AppTheme.successColor),
+              const SizedBox(height: 12),
+              Text(password == null ? 'Invitation ready' : 'Account ready',
+                  style: Theme.of(sheet)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(
+                  password != null
+                      ? 'Send $email the link and this temporary password. '
+                          'They sign in with it and choose their own password '
+                          'straight away.'
+                      : existingAccount
+                          ? '$email already has a Bedspace account. They sign '
+                              'in with their own password and tap Join.'
+                          : 'Send this link to $email. They sign in with that '
+                              'email and tap Join.',
+                  style: const TextStyle(color: AppTheme.secondaryTextColor)),
+              const SizedBox(height: 16),
+              if (password != null) ...[
+                _TempPassword(
+                    password: password,
+                    onCopied: () {
+                      if (mounted) _say('Temporary password copied.');
+                    }),
                 const SizedBox(height: 12),
-                Text('Invitation ready',
-                    style: Theme.of(sheet)
-                        .textTheme
-                        .titleLarge
-                        ?.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                Text(
-                    'Send this link to $email. They sign in with that email '
-                    'and tap Join.',
-                    style: const TextStyle(color: AppTheme.secondaryTextColor)),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppTheme.softGrey.withValues(alpha: .35),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(children: [
-                    Expanded(
-                      child: SelectableText(_inviteLink(email),
-                          style: const TextStyle(fontSize: 13)),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy link',
-                      icon: const Icon(Icons.copy, size: 18),
-                      onPressed: () async {
-                        await Clipboard.setData(
-                            ClipboardData(text: _inviteMessage(email)));
-                        if (sheet.mounted) Navigator.pop(sheet);
-                        if (mounted) _say('Invitation copied.');
-                      },
-                    ),
-                  ]),
+              ],
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.softGrey.withValues(alpha: .35),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(height: 16),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  FilledButton.icon(
-                    onPressed: () => launchUrl(
-                        Uri.parse('https://wa.me/?text='
-                            '${Uri.encodeComponent(_inviteMessage(email))}'),
-                        mode: LaunchMode.externalApplication),
-                    icon: const Icon(Icons.chat_outlined, size: 18),
-                    label: const Text('WhatsApp'),
+                child: Row(children: [
+                  Expanded(
+                    child: SelectableText(_inviteLink(email),
+                        style: const TextStyle(fontSize: 13)),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: () => launchUrl(Uri(
-                      scheme: 'mailto',
-                      path: email,
-                      query:
-                          'subject=${Uri.encodeComponent('Bedspace invitation')}'
-                          '&body=${Uri.encodeComponent(_inviteMessage(email))}',
-                    )),
-                    icon: const Icon(Icons.email_outlined, size: 18),
-                    label: const Text('Email'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(sheet),
-                    child: const Text('Done'),
+                  IconButton(
+                    tooltip: 'Copy invitation',
+                    icon: const Icon(Icons.copy, size: 18),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: message));
+                      if (sheet.mounted) Navigator.pop(sheet);
+                      if (mounted) _say('Invitation copied.');
+                    },
                   ),
                 ]),
-              ],
-            ),
+              ),
+              const SizedBox(height: 16),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                FilledButton.icon(
+                  onPressed: () => launchUrl(
+                      Uri.parse('https://wa.me/?text='
+                          '${Uri.encodeComponent(message)}'),
+                      mode: LaunchMode.externalApplication),
+                  icon: const Icon(Icons.chat_outlined, size: 18),
+                  label: const Text('WhatsApp'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => launchUrl(Uri(
+                    scheme: 'mailto',
+                    path: email,
+                    query:
+                        'subject=${Uri.encodeComponent('Bedspace invitation')}'
+                        '&body=${Uri.encodeComponent(message)}',
+                  )),
+                  icon: const Icon(Icons.email_outlined, size: 18),
+                  label: const Text('Email'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(sheet),
+                  child: const Text('Done'),
+                ),
+              ]),
+            ],
           ),
         ),
-      );
+      ),
+    );
+  }
 
   /// Setup details stay folded while everything is fine.
   bool _setupOpen = false;
@@ -495,8 +559,18 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                               onEdit: () => _editPermissions(member),
                               onShare: () => _shareInvite('${member['email']}'),
                               onRemove: () => _remove(member),
+                              onResetPassword: () => _resetPassword(member),
+                              onCopied: () =>
+                                  _say('Temporary password copied.'),
                             ),
                         ]),
+                      // Sign-in help while it matters: no team yet, or
+                      // someone still has a temporary password to use.
+                      if (members.isEmpty ||
+                          members.any((m) => m['temp_password'] is String)) ...[
+                        const SizedBox(height: 16),
+                        const _SignInHint(),
+                      ],
                       const SizedBox(height: 28),
                       _Activity(
                         entries: activity,
@@ -969,7 +1043,8 @@ class _MemberTile extends StatelessWidget {
   final String name;
   final DateTime? lastSeen;
   final bool busy;
-  final VoidCallback onEdit, onShare, onRemove;
+  final VoidCallback onEdit, onShare, onRemove, onResetPassword;
+  final VoidCallback? onCopied;
   const _MemberTile({
     required this.member,
     required this.name,
@@ -978,6 +1053,8 @@ class _MemberTile extends StatelessWidget {
     required this.onEdit,
     required this.onShare,
     required this.onRemove,
+    required this.onResetPassword,
+    this.onCopied,
   });
 
   @override
@@ -1051,6 +1128,31 @@ class _MemberTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                         fontSize: 13, color: AppTheme.textColor)),
+                if (member['temp_password'] is String) ...[
+                  const SizedBox(height: 8),
+                  _TempPassword(
+                      password: member['temp_password'] as String,
+                      compact: true,
+                      onCopied: onCopied),
+                  const SizedBox(height: 4),
+                  const Text(
+                      'Share this with them. They must change it at first '
+                      'sign-in, then it disappears from here.',
+                      style: TextStyle(
+                          fontSize: 12, color: AppTheme.secondaryTextColor)),
+                ] else if (member['account_created'] == true) ...[
+                  const SizedBox(height: 6),
+                  const Row(children: [
+                    Icon(Icons.verified_user_outlined,
+                        size: 14, color: AppTheme.successColor),
+                    SizedBox(width: 4),
+                    Expanded(
+                      child: Text('Has set their own password',
+                          style: TextStyle(
+                              fontSize: 12, color: AppTheme.successColor)),
+                    ),
+                  ]),
+                ],
                 if (pending) ...[
                   const SizedBox(height: 6),
                   OutlinedButton.icon(
@@ -1070,6 +1172,7 @@ class _MemberTile extends StatelessWidget {
             onSelected: (choice) => switch (choice) {
               'edit' => onEdit(),
               'share' => onShare(),
+              'password' => onResetPassword(),
               _ => onRemove(),
             },
             itemBuilder: (_) => [
@@ -1086,6 +1189,12 @@ class _MemberTile extends StatelessWidget {
                       leading: Icon(Icons.send_outlined),
                       title: Text('Send invitation again')),
                 ),
+              const PopupMenuItem(
+                value: 'password',
+                child: ListTile(
+                    leading: Icon(Icons.key_outlined),
+                    title: Text('Reset temporary password')),
+              ),
               const PopupMenuItem(
                 value: 'remove',
                 child: ListTile(
@@ -1411,6 +1520,7 @@ class _InviteSheet extends StatefulWidget {
 
 class _InviteSheetState extends State<_InviteSheet> {
   final _email = TextEditingController();
+  final _name = TextEditingController();
   late Set<String> _selected = {
     ...(widget.member?['permissions'] as List? ??
             _roles[1].permissions.toList())
@@ -1424,6 +1534,7 @@ class _InviteSheetState extends State<_InviteSheet> {
   @override
   void dispose() {
     _email.dispose();
+    _name.dispose();
     super.dispose();
   }
 
@@ -1470,8 +1581,8 @@ class _InviteSheetState extends State<_InviteSheet> {
                   decoration: InputDecoration(
                     labelText: 'Employee email',
                     hintText: 'name@example.com',
-                    helperText:
-                        'They sign in to Bedspace with this email to join.',
+                    helperText: 'A Bedspace account with a temporary password '
+                        'is created for this email.',
                     prefixIcon: const Icon(Icons.alternate_email),
                     border: const OutlineInputBorder(),
                     errorText: _email.text.trim().isNotEmpty && !_validEmail
@@ -1479,6 +1590,18 @@ class _InviteSheetState extends State<_InviteSheet> {
                         : null,
                   ),
                   onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _name,
+                  textCapitalization: TextCapitalization.words,
+                  autofillHints: const [AutofillHints.name],
+                  decoration: const InputDecoration(
+                    labelText: 'Name (optional)',
+                    helperText: 'Shown on receipts and in your activity list.',
+                    prefixIcon: Icon(Icons.person_outline),
+                    border: OutlineInputBorder(),
+                  ),
                 ),
                 const SizedBox(height: 20),
               ],
@@ -1530,6 +1653,8 @@ class _InviteSheetState extends State<_InviteSheet> {
                       ? () => Navigator.pop(context, {
                             if (inviting)
                               'email': _email.text.trim().toLowerCase(),
+                            if (inviting && _name.text.trim().isNotEmpty)
+                              'name': _name.text.trim(),
                             'permissions': _selected.toList(),
                           })
                       : null,
@@ -1675,5 +1800,129 @@ class _Notice extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(child: Text(title)),
         ]),
+      );
+}
+
+/// A temporary password in large, easy-to-read type with a copy button.
+class _TempPassword extends StatelessWidget {
+  final String password;
+  final VoidCallback? onCopied;
+  final bool compact;
+  const _TempPassword(
+      {required this.password, this.onCopied, this.compact = false});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: EdgeInsets.fromLTRB(12, compact ? 4 : 10, 4, compact ? 4 : 10),
+        decoration: BoxDecoration(
+          color: AppTheme.warningColor.withValues(alpha: .1),
+          border:
+              Border.all(color: AppTheme.warningColor.withValues(alpha: .4)),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(children: [
+          const Icon(Icons.key_outlined, size: 18, color: Color(0xFFB7791F)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!compact)
+                  const Text('Temporary password',
+                      style: TextStyle(
+                          fontSize: 12, color: AppTheme.secondaryTextColor)),
+                SelectableText(password,
+                    style: TextStyle(
+                        fontFamily: 'GeistMono',
+                        fontSize: compact ? 14 : 20,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.5)),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Copy password',
+            icon: const Icon(Icons.copy, size: 18),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: password));
+              onCopied?.call();
+            },
+          ),
+        ]),
+      );
+}
+
+/// How invited employees get in: a temporary password, replaced at once.
+class _SignInHint extends StatelessWidget {
+  const _SignInHint();
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppTheme.secondaryColor.withValues(alpha: .06),
+          borderRadius: BorderRadius.circular(14),
+          border:
+              Border.all(color: AppTheme.secondaryColor.withValues(alpha: .2)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(children: [
+              Icon(Icons.lightbulb_outline,
+                  size: 18, color: AppTheme.secondaryColor),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text('How your team signs in',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ]),
+            const SizedBox(height: 10),
+            for (final (number, text) in const [
+              (
+                '1',
+                'Invite them by email. Bedspace creates their account with a '
+                    'temporary password, shown on their card below.'
+              ),
+              (
+                '2',
+                'Send them the invitation link and the temporary password.'
+              ),
+              (
+                '3',
+                'They sign in and must choose their own password straight '
+                    'away. The temporary one then stops working.'
+              ),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CircleAvatar(
+                      radius: 10,
+                      backgroundColor:
+                          AppTheme.secondaryColor.withValues(alpha: .15),
+                      child: Text(number,
+                          style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.secondaryColor)),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: Text(text,
+                            style: const TextStyle(fontSize: 13, height: 1.4))),
+                  ],
+                ),
+              ),
+            const Text(
+                'Already have a Bedspace account? They keep their own password. '
+                'Each temporary password is unique, so no one can guess it.',
+                style: TextStyle(
+                    fontSize: 12, color: AppTheme.secondaryTextColor)),
+          ],
+        ),
       );
 }

@@ -260,6 +260,77 @@ async function sheetStatus(owner: string) {
   };
 }
 
+/// A random temporary password such as "K7PX-29QM": easy to read out or
+/// type, with no look-alike characters (0/O, 1/I/L). Unique per employee.
+function temporaryPassword() {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const chars: string[] = [];
+  // Rejection sampling keeps every character equally likely.
+  const limit = 256 - (256 % alphabet.length);
+  while (chars.length < 8) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(16))) {
+      if (byte < limit && chars.length < 8) {
+        chars.push(alphabet[byte % alphabet.length]);
+      }
+    }
+  }
+  return `${chars.slice(0, 4).join("")}-${chars.slice(4).join("")}`;
+}
+
+/// Supabase Auth administration (service role), for employee accounts.
+function authAdmin(path: string, init: RequestInit = {}) {
+  const key = required("SUPABASE_SERVICE_ROLE_KEY");
+  return fetch(`${required("SUPABASE_URL")}/auth/v1/admin/${path}`, {
+    ...init,
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+}
+
+/// Creates the invited employee's Bedspace account with a temporary password
+/// they must change at first sign-in. An email that already has an account is
+/// left untouched (they keep their own password): returns null then.
+async function createEmployeeAccount(
+  email: string,
+  owner: string,
+  name: string,
+) {
+  const password = temporaryPassword();
+  const response = await authAdmin("users", {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { display_name: name, account_type: "employee" },
+      // app_metadata can only be changed by the server, so the employee
+      // cannot skip the password change by editing their own profile.
+      app_metadata: { must_change_password: true, invited_by: owner },
+    }),
+  });
+  if (response.ok) {
+    const account = await response.json();
+    return { password, accountId: String(account.id ?? account.user?.id ?? "") };
+  }
+  const detail = (await response.text().catch(() => "")).toLowerCase();
+  if (
+    response.status === 422 || detail.includes("already") ||
+    detail.includes("exists")
+  ) {
+    return null;
+  }
+  console.error("workspace-employees account", response.status, detail.slice(0, 200));
+  throw new RequestError(
+    "The invitation was saved, but the employee account could not be created. " +
+      "Try Reset temporary password in a minute.",
+    502,
+  );
+}
+
 /// Each employee's name from their own profile, keyed by invited email.
 /// Employees without a name (or not yet signed up) show as their email.
 async function employeeNames(owner: string) {
@@ -607,6 +678,47 @@ Deno.serve(async (request: Request) => {
     const action = input.action;
     const own = (table: string, filters: Record<string, string> = {}) =>
       query(table, { owner_id: user.id, ...filters });
+    const mustChangePassword = user.app_metadata?.must_change_password === true;
+    if (action === "set_password") {
+      // An employee replaces the temporary password the owner gave them.
+      const password = typeof input.password === "string" ? input.password : "";
+      if (password.length < 8 || password.length > 72) {
+        throw new RequestError("Use 8 to 72 characters for your password.");
+      }
+      const [membership] = await database(
+        query("workspace_employees", { email }, "&temp_password=not.is.null&select=temp_password"),
+      );
+      if (membership?.temp_password === password) {
+        throw new RequestError("Choose a new password, not the temporary one.");
+      }
+      const updated = await authAdmin(`users/${encodeURIComponent(user.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          password,
+          app_metadata: { ...user.app_metadata, must_change_password: false },
+        }),
+      });
+      if (!updated.ok) {
+        const detail = (await updated.text().catch(() => "")).toLowerCase();
+        throw new RequestError(
+          detail.includes("weak") || detail.includes("password")
+            ? "That password is too easy to guess. Try a longer one."
+            : "Could not save your password. Try again.",
+          updated.status === 422 ? 400 : 502,
+        );
+      }
+      // The temporary password is no longer valid; stop showing it.
+      await change(query("workspace_employees", { email }), "PATCH", {
+        temp_password: null,
+      });
+      return reply({ ok: true });
+    }
+    if (mustChangePassword) {
+      throw new RequestError(
+        "Choose your own password before opening a workspace.",
+        428,
+      );
+    }
     if (action === "members") {
       return reply({
         members: await database(own("workspace_employees")),
@@ -692,6 +804,56 @@ Deno.serve(async (request: Request) => {
         title: sheet?.properties?.title ?? "",
       });
     }
+    if (action === "reset_password") {
+      // New temporary password for an employee account this owner created.
+      if (typeof input.id !== "string" || !uuid.test(input.id)) {
+        throw new RequestError("Invalid employee.");
+      }
+      const [member] = await database(own("workspace_employees", { id: input.id }));
+      if (!member) throw new RequestError("This employee no longer has access.", 404);
+      let accountId = member.account_id as string | null;
+      let password: string | null = null;
+      if (!member.account_created || !accountId) {
+        // The account was never created (or creation failed): try again.
+        const account = await createEmployeeAccount(member.email, user.id, "");
+        if (!account) {
+          throw new RequestError(
+            "This person already had a Bedspace account, so they use their own " +
+              "password. They can reset it from the sign-in page.",
+            409,
+          );
+        }
+        accountId = account.accountId;
+        password = account.password;
+      } else {
+        const current = await authAdmin(`users/${encodeURIComponent(accountId)}`);
+        const existing = current.ok ? await current.json() : null;
+        // Never reset the password of an account someone else created.
+        if (existing?.app_metadata?.invited_by !== user.id) {
+          throw new RequestError(
+            "Only the owner who created this account can reset its password.",
+            403,
+          );
+        }
+        password = temporaryPassword();
+        const updated = await authAdmin(`users/${encodeURIComponent(accountId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            password,
+            app_metadata: { ...existing.app_metadata, must_change_password: true },
+          }),
+        });
+        if (!updated.ok) {
+          throw new RequestError("Could not reset the password. Try again.", 502);
+        }
+      }
+      await change(own("workspace_employees", { id: input.id }), "PATCH", {
+        temp_password: password,
+        account_id: accountId || null,
+        account_created: true,
+      });
+      return reply({ temp_password: password });
+    }
     if (action === "invite" || action === "update" || action === "remove") {
       if (action === "remove" || action === "update") {
         if (typeof input.id !== "string" || !uuid.test(input.id)) {
@@ -735,6 +897,9 @@ Deno.serve(async (request: Request) => {
         ) {
           throw new RequestError("Enter a different, valid employee email.");
         }
+        const name = typeof input.name === "string"
+          ? input.name.trim().slice(0, 80)
+          : "";
         const added = await change(
           "workspace_employees?on_conflict=owner_id,email",
           "POST",
@@ -751,6 +916,18 @@ Deno.serve(async (request: Request) => {
             409,
           );
         }
+        const account = await createEmployeeAccount(recipient, user.id, name);
+        if (account) {
+          await change(own("workspace_employees", { id: String(added[0].id) }), "PATCH", {
+            temp_password: account.password,
+            account_id: account.accountId || null,
+            account_created: true,
+          });
+        }
+        return reply({
+          temp_password: account?.password ?? null,
+          existing_account: account === null,
+        });
       }
       return reply({});
     }

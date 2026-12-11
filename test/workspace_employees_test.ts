@@ -81,6 +81,17 @@ Deno.test("employee permissions isolate Sheets access and retries preserve payme
           email_confirmed_at: "2026-01-01",
         });
       }
+      if (url.pathname === "/auth/v1/admin/users" && method === "POST") {
+        // Invites create the employee account with a temporary password.
+        const body = json();
+        expect(
+          body.email === employeeEmail && body.email_confirm === true &&
+            body.app_metadata?.must_change_password === true &&
+            /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(body.password),
+          "Employee account must start with a temporary password",
+        );
+        return Response.json({ id: employee });
+      }
       if (url.hostname === "oauth2.googleapis.com") {
         googleRequests++;
         return url.pathname === "/token"

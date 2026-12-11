@@ -14,6 +14,13 @@ class SaasService {
   static String? get userId => configured ? client.auth.currentUser?.id : null;
   static String? startupAuthError;
 
+  /// An invited employee signed in with the temporary password their
+  /// employer gave them, and must choose their own before anything else.
+  /// Set by the server (app metadata), so it cannot be skipped.
+  static bool get mustChangePassword =>
+      configured &&
+      client.auth.currentUser?.appMetadata['must_change_password'] == true;
+
   /// True after opening a password-reset link: ask for a new password.
   static bool passwordRecovery = false;
   static StreamSubscription<dynamic>? _googleSessionSubscription;

@@ -350,7 +350,8 @@ class _EmployeeAuthScreenState extends State<EmployeeAuthScreen> {
     final (title, subtitle, action) = switch (_mode) {
       _Mode.signIn => (
           'Team sign-in',
-          'Use the email address your employer invited.',
+          'Use your invited email and the temporary password your employer '
+              'gave you. You will choose your own password next.',
           'Sign in',
         ),
       _Mode.register => (
@@ -627,6 +628,250 @@ class _EmployeeAuthScreenState extends State<EmployeeAuthScreen> {
         fillColor: _background,
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: _line)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: _line)),
+        errorMaxLines: 2,
+      );
+}
+
+/// Shown right after an employee signs in with the temporary password their
+/// employer gave them: they choose their own before opening any workspace.
+class SetPasswordScreen extends StatefulWidget {
+  const SetPasswordScreen({super.key});
+
+  @override
+  State<SetPasswordScreen> createState() => _SetPasswordScreenState();
+}
+
+class _SetPasswordScreenState extends State<SetPasswordScreen> {
+  final _form = GlobalKey<FormState>();
+  final _password = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _busy = false;
+  bool _hide = true;
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await SaasService.client.functions.invoke('workspace-employees',
+          body: {'action': 'set_password', 'password': _password.text});
+      // Pick up the cleared "must change" flag, then continue.
+      await SaasService.client.auth.refreshSession();
+      if (mounted) GoRouter.maybeOf(context)?.go(employeeHome);
+    } on FunctionException catch (error) {
+      final details = error.details;
+      if (mounted) {
+        setState(() => _error = details is Map && details['error'] is String
+            ? details['error'] as String
+            : 'Could not save your password. Try again.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() =>
+            _error = 'Could not save your password. Check your connection.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// A simple strength guide: length and a mix of character types.
+  (double, String, Color) get _strength {
+    final text = _password.text;
+    var score = 0;
+    if (text.length >= 8) score++;
+    if (text.length >= 12) score++;
+    if (RegExp(r'[A-Z]').hasMatch(text) && RegExp(r'[a-z]').hasMatch(text)) {
+      score++;
+    }
+    if (RegExp(r'\d').hasMatch(text)) score++;
+    if (RegExp(r'[^A-Za-z0-9]').hasMatch(text)) score++;
+    if (text.isEmpty) return (0, '', _secondary);
+    if (score <= 2) return (.33, 'Weak', const Color(0xffffc4b5));
+    if (score <= 3) return (.66, 'Good', const Color(0xffffd479));
+    return (1, 'Strong', _accent);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final email = SaasService.configured
+        ? SaasService.client.auth.currentUser?.email ?? ''
+        : '';
+    final (level, label, color) = _strength;
+    return Theme(
+      data: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        fontFamily: 'Inter',
+        scaffoldBackgroundColor: _background,
+        colorScheme: const ColorScheme.dark(
+            primary: _ink,
+            onPrimary: _background,
+            surface: _surface,
+            onSurface: _ink,
+            outline: _line),
+      ),
+      child: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                      color: _surface,
+                      border: Border.all(color: _line),
+                      borderRadius: BorderRadius.circular(20)),
+                  child: Form(
+                    key: _form,
+                    child: AutofillGroup(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            alignment: Alignment.centerLeft,
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                  color: _accent.withValues(alpha: .12),
+                                  shape: BoxShape.circle),
+                              child: const Icon(CupertinoIcons.lock_rotation,
+                                  color: _accent),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          const Text('Choose your own password',
+                              style: TextStyle(
+                                  color: _ink,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 6),
+                          Text(
+                              'You signed in with a temporary password from your '
+                              'employer. Replace it with one only you know.'
+                              '${email.isEmpty ? '' : '\n$email'}',
+                              style: const TextStyle(
+                                  color: _secondary, height: 1.6)),
+                          const SizedBox(height: 22),
+                          TextFormField(
+                            controller: _password,
+                            enabled: !_busy,
+                            autofocus: true,
+                            obscureText: _hide,
+                            autofillHints: const [AutofillHints.newPassword],
+                            style: const TextStyle(color: _ink),
+                            onChanged: (_) => setState(() {}),
+                            decoration: _decoration('New password').copyWith(
+                              suffixIcon: IconButton(
+                                tooltip:
+                                    _hide ? 'Show password' : 'Hide password',
+                                onPressed: () => setState(() => _hide = !_hide),
+                                icon: Icon(
+                                    _hide
+                                        ? CupertinoIcons.eye
+                                        : CupertinoIcons.eye_slash,
+                                    size: 20),
+                              ),
+                            ),
+                            validator: (value) => (value?.length ?? 0) < 8
+                                ? 'Use at least 8 characters'
+                                : null,
+                          ),
+                          if (label.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                  value: level,
+                                  minHeight: 4,
+                                  color: color,
+                                  backgroundColor: _line),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(label,
+                                style: TextStyle(color: color, fontSize: 12)),
+                          ],
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _confirm,
+                            enabled: !_busy,
+                            obscureText: _hide,
+                            autofillHints: const [AutofillHints.newPassword],
+                            style: const TextStyle(color: _ink),
+                            decoration: _decoration('Confirm new password'),
+                            validator: (value) => value != _password.text
+                                ? 'The passwords do not match'
+                                : null,
+                            onFieldSubmitted: (_) {
+                              if (!_busy) _save();
+                            },
+                          ),
+                          if (_error != null) ...[
+                            const SizedBox(height: 14),
+                            Text(_error!,
+                                style: const TextStyle(
+                                    color: Color(0xffffc4b5), height: 1.5)),
+                          ],
+                          const SizedBox(height: 20),
+                          FilledButton(
+                            onPressed: _busy ? null : _save,
+                            style: FilledButton.styleFrom(
+                                minimumSize: const Size.fromHeight(50),
+                                shape: const StadiumBorder()),
+                            child: _busy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2))
+                                : const Text('Save and continue'),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => SaasService.client.auth.signOut(),
+                            child: const Text('Sign out',
+                                style: TextStyle(color: _secondary)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  InputDecoration _decoration(String label) => InputDecoration(
+        labelText: label,
+        labelStyle: const TextStyle(color: _secondary, fontSize: 13),
+        prefixIcon:
+            const Icon(CupertinoIcons.lock, size: 18, color: _secondary),
+        filled: true,
+        fillColor: _background,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
             borderSide: const BorderSide(color: _line)),

@@ -54,6 +54,11 @@ GoRouter createAppRouter(Listenable refresh) {
       final signedIn = SaasService.userId != null;
       final authPage = path == '/login' || path == '/signup';
       final teamPage = path == '/join';
+      // A temporary password must be replaced before anything else opens.
+      if (signedIn && SaasService.mustChangePassword) {
+        return path == '/set-password' ? null : '/set-password';
+      }
+      if (path == '/set-password') return signedIn ? employeeHome : '/join';
       // Team members sign in on their own page and land on their workspaces.
       if (teamPage) return signedIn ? employeeHome : null;
       if (path == '/') {
@@ -106,6 +111,8 @@ GoRouter createAppRouter(Listenable refresh) {
                       : 'monthly',
                   initialMessage: SaasService.startupAuthError,
                 )),
+      GoRoute(
+          path: '/set-password', builder: (_, __) => const SetPasswordScreen()),
       GoRoute(
           path: '/join',
           builder: (_, state) => EmployeeAuthScreen(

@@ -46,4 +46,25 @@ void main() {
             .home,
         '/employee-workspaces/00000000-0000-0000-0000-000000000003');
   });
+
+  testWidgets('a temporary password must be replaced with a matching new one',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: SetPasswordScreen()));
+    expect(find.text('Choose your own password'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, 'Short1');
+    await tester.enterText(find.byType(TextFormField).last, 'Different1');
+    await tester.ensureVisible(find.text('Save and continue'));
+    await tester.tap(find.text('Save and continue'));
+    await tester.pump();
+    expect(find.text('Use at least 8 characters'), findsOneWidget);
+    expect(find.text('The passwords do not match'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextFormField).first, 'Longer-Pass-2026');
+    await tester.pump();
+    expect(find.text('Strong'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

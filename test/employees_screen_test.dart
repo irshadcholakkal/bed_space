@@ -21,6 +21,8 @@ void main() {
             'email': 'sara.long.email.address@example.com',
             'employee_id': null,
             'permissions': ['occupancy', 'expenses'],
+            'account_created': true,
+            'temp_password': 'K7PX-29QM',
           },
         ],
         'activity': [
@@ -80,6 +82,11 @@ void main() {
     expect(find.text('Rent collector'), findsOneWidget);
     expect(find.byType(FilterChip), findsNothing);
     expect(find.text('Invitation not accepted yet'), findsOneWidget);
+    // The invited employee's temporary password is shown until they change it.
+    expect(find.text('K7PX-29QM'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('How your team signs in'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('How your team signs in'), findsOneWidget);
     expect(find.textContaining('Active '), findsWidgets);
 
     // Long activity is paged.
