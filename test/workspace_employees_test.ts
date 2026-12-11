@@ -211,7 +211,7 @@ Deno.test("employee permissions isolate Sheets access and retries preserve payme
           }
           const match = member &&
             [...url.searchParams].every(([key, value]) =>
-              key === "on_conflict" ||
+              key === "on_conflict" || key === "select" ||
               (value === "is.null"
                 ? member?.[key] === null
                 : `eq.${member?.[key]}` === value)

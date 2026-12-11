@@ -366,17 +366,35 @@ function sheetApi(sheet: string, token: string) {
     encodeURIComponent(sheet)
   }`;
   async function request(path: string, method = "GET", body?: unknown) {
-    const reply = await fetch(root + path, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        "Cache-Control": "no-cache",
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(15000),
-    });
+    let reply: Response;
+    try {
+      reply = await fetch(root + path, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "Cache-Control": "no-cache",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (error) {
+      console.error("workspace-employees sheets network", String(error).slice(0, 200));
+      throw new RequestError(
+        "Google Sheets did not respond. Try again in a moment.",
+        503,
+      );
+    }
     if (!reply.ok) {
+      // Google's own reason (e.g. a missing tab or "insufficient permissions")
+      // goes to the logs; the person gets a plain message.
+      const detail = await reply.text().catch(() => "");
+      console.error(
+        "workspace-employees sheets",
+        reply.status,
+        new URL(root + path).pathname.split("/").slice(-1)[0].slice(0, 60),
+        detail.slice(0, 300),
+      );
       throw new RequestError(
         "Google Sheets could not complete the request.",
         502,
@@ -933,11 +951,13 @@ Deno.serve(async (request: Request) => {
     }
 
     if (action === "workspaces" || action === "accept") {
+      // Only what the list needs: never the temporary password column.
+      const columns = "&select=id,owner_id,employee_id,permissions";
       const enrolled = await database(
-        query("workspace_employees", { employee_id: user.id, email }),
+        query("workspace_employees", { employee_id: user.id, email }, columns),
       );
       const pending = await database(
-        query("workspace_employees", { email }, "&employee_id=is.null"),
+        query("workspace_employees", { email }, "&employee_id=is.null" + columns),
       );
       if (action === "accept") {
         const member = pending.find((row: Input) => row.id === input.id);
@@ -1061,10 +1081,22 @@ Deno.serve(async (request: Request) => {
     }
     return reply(await perform(sheet, member, email, String(action), input));
   } catch (error) {
-    return error instanceof RequestError
-      ? reply({ error: error.message }, error.status)
-      : reply({
-        error: "The employee request could not be completed. Please try again.",
+    if (error instanceof RequestError) {
+      return reply({ error: error.message }, error.status);
+    }
+    // Unexpected: keep the real cause in the function logs, and give the
+    // person a short reference (no data, no secrets) to report.
+    const reference = `EMP-${Date.now().toString(36).toUpperCase()}`;
+    console.error(
+      "workspace-employees unexpected",
+      reference,
+      (error as Error)?.name,
+      String((error as Error)?.message ?? error).slice(0, 300),
+      (error as Error)?.stack?.split("\n").slice(0, 4).join(" | "),
+    );
+    return reply({
+        error: "The employee request could not be completed. Please try " +
+          `again. Reference: ${reference}`,
       }, 502);
   }
 });
