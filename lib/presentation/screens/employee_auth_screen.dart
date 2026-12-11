@@ -30,8 +30,15 @@ class EmployeeAuthScreen extends StatefulWidget {
 
   /// A specific employee page to return to after signing in.
   final String? destination;
+
+  /// False when [initialMessage] is good news (shown in green).
+  final bool messageIsError;
   const EmployeeAuthScreen(
-      {super.key, this.email, this.initialMessage, this.destination});
+      {super.key,
+      this.email,
+      this.initialMessage,
+      this.destination,
+      this.messageIsError = true});
 
   String get home => destination?.startsWith(employeeHome) == true
       ? destination!
@@ -49,7 +56,7 @@ class _EmployeeAuthScreenState extends State<EmployeeAuthScreen> {
   bool _googleBusy = false;
   bool _hidePassword = true;
   late String? _message = widget.initialMessage;
-  bool _messageIsError = true;
+  late bool _messageIsError = widget.messageIsError;
   final _form = GlobalKey<FormState>();
   late final _email = TextEditingController(text: widget.email ?? '');
   final _name = TextEditingController();
@@ -669,10 +676,26 @@ class _SetPasswordScreenState extends State<SetPasswordScreen> {
       _error = null;
     });
     try {
+      final auth = SaasService.client.auth;
+      final email = auth.currentUser?.email;
       await SaasService.client.functions.invoke('workspace-employees',
           body: {'action': 'set_password', 'password': _password.text});
-      // Pick up the cleared "must change" flag, then continue.
-      await SaasService.client.auth.refreshSession();
+      // The password is saved. Changing it ends the old session, so sign in
+      // fresh with the new password (this also picks up the cleared "must
+      // change" flag) instead of refreshing the old session.
+      try {
+        if (email == null) throw StateError('No email');
+        await auth.signInWithPassword(email: email, password: _password.text);
+      } catch (_) {
+        await auth.signOut().catchError((_) {});
+        if (mounted) {
+          GoRouter.maybeOf(context)?.go(Uri(path: '/join', queryParameters: {
+            if (email != null) 'email': email,
+            'saved': '1',
+          }).toString());
+        }
+        return;
+      }
       if (mounted) GoRouter.maybeOf(context)?.go(employeeHome);
     } on FunctionException catch (error) {
       final details = error.details;

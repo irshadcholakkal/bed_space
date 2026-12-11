@@ -119,7 +119,10 @@ GoRouter createAppRouter(Listenable refresh) {
                 email: state.uri.queryParameters['email'],
                 destination: AppRoutes.safeDestination(
                     state.uri.queryParameters['from']),
-                initialMessage: SaasService.startupAuthError,
+                initialMessage: state.uri.queryParameters['saved'] == '1'
+                    ? 'Your new password is saved. Sign in with it to continue.'
+                    : SaasService.startupAuthError,
+                messageIsError: state.uri.queryParameters['saved'] != '1',
               )),
       GoRoute(
           path: '/admin',
